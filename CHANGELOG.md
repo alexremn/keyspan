@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-07
+
+### Changed
+
+- Dependency refresh: `modernc.org/sqlite` 1.61.0 → 1.64.0, with
+  `modernc.org/libc` 1.80.1. No schema or behavior change.
+- Release tooling: `sigstore/cosign-installer` 4.1.4 and
+  `anchore/sbom-action` 0.24.4.
+
 ## [1.0.6] - 2026-10-26
 
 ### Fixed
@@ -105,7 +114,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.0.6...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.0.7...HEAD
+[1.0.7]: https://github.com/alexremn/keyspan/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/alexremn/keyspan/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/alexremn/keyspan/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/alexremn/keyspan/compare/v1.0.3...v1.0.4
