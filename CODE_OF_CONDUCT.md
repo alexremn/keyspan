@@ -28,7 +28,7 @@ considered inappropriate in a professional setting.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement at
-`conduct@keyspan.dev`. All complaints will be reviewed and investigated
+`security@doneright.dev`. All complaints will be reviewed and investigated
 promptly and fairly. Community leaders will respect the privacy and security of
 the reporter of any incident.
 

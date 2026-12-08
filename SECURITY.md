@@ -14,7 +14,7 @@ release receives security fixes.
 
 Please report security issues **privately** via GitHub Security Advisories
 ("Report a vulnerability" on the repository's Security tab), or by email to
-`security@keyspan.dev` if advisories are unavailable.
+`security@doneright.dev` if advisories are unavailable.
 
 Do **not** open a public issue for a vulnerability.
 
