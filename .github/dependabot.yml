@@ -2,6 +2,7 @@ version: 2
 updates:
   - package-ecosystem: gomod
     directory: "/"
+    assignees: [alexremn]
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -9,6 +10,7 @@ updates:
       prefix: "chore"
   - package-ecosystem: github-actions
     directory: "/"
+    assignees: [alexremn]
     schedule:
       interval: weekly
     commit-message:
