@@ -17,6 +17,8 @@ Detection tools stop at "a secret leaked here." keyspan starts there and builds
 the consumer map: which workflows reference it, which workloads mount it, who
 owns them.
 
+![keyspan ingesting a gitleaks report, scanning the example repo and answering blast-radius for DATABASE_PASSWORD](docs/demo.gif)
+
 ## Threat-honest "read-only"
 
 keyspan never mutates your secrets, infra, or cloud state and makes no
