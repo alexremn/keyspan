@@ -20,8 +20,7 @@ Do **not** open a public issue for a vulnerability.
 
 **Response SLA:**
 
-- Acknowledgement within **3 business days**.
-- Triage and initial assessment within **10 business days**.
+- An answer as early as possible, **within a week** at the latest.
 - Coordinated disclosure once a fix is available; we credit reporters who want it.
 
 ## Sensitive Artifacts
