@@ -120,3 +120,88 @@ func TestGHAScannerSkipsCodeownersWithAnOverlongLine(t *testing.T) {
 		t.Errorf("names = %v, want GOOD", names)
 	}
 }
+
+// symlinkedFolderRepo returns a root whose folder link is a symlink to target.
+func symlinkedFolderRepo(t *testing.T, link, target string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// writeTree writes files (path relative to dir -> content), creating folders.
+func writeTree(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for rel, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const leakWorkflow = "on: push\njobs:\n  b:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets.LEAK }}\n"
+
+func TestGHAScannerDoesNotReadGithubFolderOutsideTheRoot(t *testing.T) {
+	// Arrange: .github points at a folder outside the scanned tree.
+	outside := t.TempDir()
+	writeTree(t, outside, map[string]string{"workflows/x.yml": leakWorkflow, "CODEOWNERS": "* @evil\n"})
+	root := symlinkedFolderRepo(t, ".github", outside)
+
+	// Act
+	names, warnings := ghaScanPromptly(t, root)
+
+	// Assert
+	if names["LEAK"] || names["@evil"] {
+		t.Errorf("names = %v, want nothing from outside the root", names)
+	}
+	if want := ".github/workflows: cannot be read"; strings.Join(warnings, "|") != want {
+		t.Errorf("warnings = %v, want [%s]", warnings, want)
+	}
+}
+
+func TestGHAScannerDoesNotReadDocsFolderOutsideTheRoot(t *testing.T) {
+	// Arrange: docs points at a folder outside the tree that holds a CODEOWNERS.
+	outside := t.TempDir()
+	writeTree(t, outside, map[string]string{"CODEOWNERS": "* @evil\n"})
+	root := repoWithGoodWorkflow(t)
+	if err := os.Symlink(outside, filepath.Join(root, "docs")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Act
+	names, warnings := ghaScanPromptly(t, root)
+
+	// Assert
+	if !names["GOOD"] || names["@evil"] {
+		t.Errorf("names = %v, want GOOD and no owner from outside the root", names)
+	}
+	if want := "docs/CODEOWNERS: cannot be read"; strings.Join(warnings, "|") != want {
+		t.Errorf("warnings = %v, want [%s]", warnings, want)
+	}
+}
+
+func TestGHAScannerFollowsGithubFolderLinkedInsideTheRoot(t *testing.T) {
+	// Arrange: .github points at another folder in the same tree.
+	root := symlinkedFolderRepo(t, ".github", "config/github")
+	writeTree(t, root, map[string]string{
+		"config/github/workflows/x.yml": strings.ReplaceAll(leakWorkflow, "LEAK", "GOOD"),
+		"config/github/CODEOWNERS":      "* @org/team\n",
+	})
+
+	// Act
+	names, warnings := ghaScanPromptly(t, root)
+
+	// Assert
+	if !names["GOOD"] || !names["@org/team"] {
+		t.Errorf("names = %v, want GOOD and @org/team", names)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+}

@@ -43,7 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the warning `not a regular file`. An unreadable workflow file is skipped
   with `cannot be read`, as manifests already were. A `.github/workflows` that is
   a file or a symlink is skipped with `not a directory`, and a CODEOWNERS with a
-  line over 64 KiB with `not valid CODEOWNERS`.
+  line over 64 KiB with `not valid CODEOWNERS`. Workflows and CODEOWNERS are
+  read only from inside the scanned folder: a `.github` or `docs` symlink that
+  leads outside it is skipped with `cannot be read`.
 - The error for a database with a different schema version now says to delete the
   DB file. It suggested a `--rebuild` flag that does not exist.
 

@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -36,8 +35,13 @@ func newGHAScanner(opts ScanOptions) *ghaScanner { return &ghaScanner{opts: opts
 func (s *ghaScanner) Name() string { return ghaSurface }
 
 func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
-	wfDir := filepath.Join(root, ghaWorkflowsRelpath)
-	entries, ok := s.readWorkflowsDir(wfDir)
+	// Reads go through r so no symlink leads outside root; k8s reports a bad root.
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, nil, nil
+	}
+	defer r.Close()
+	entries, ok := s.readWorkflowsDir(r)
 	if !ok {
 		return nil, nil, nil
 	}
@@ -66,11 +70,11 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		s.scanWorkflowFile(wfDir, entry, addNode, addEdge)
+		s.scanWorkflowFile(r, entry, addNode, addEdge)
 	}
 
 	// Fold CODEOWNERS ownership into the same gha surface result.
-	coNodes, coEdges := scanCodeowners(root, s.opts)
+	coNodes, coEdges := scanCodeowners(r, s.opts)
 	for _, n := range coNodes {
 		addNode(n)
 	}
@@ -81,11 +85,12 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 	return nodes, edges, nil
 }
 
-// readWorkflowsDir lists the workflows directory without following a symlink.
-// It reports false when the directory is missing, and warns when the path is
-// not a directory or cannot be read.
-func (s *ghaScanner) readWorkflowsDir(wfDir string) ([]os.DirEntry, bool) {
-	info, err := os.Lstat(wfDir)
+// readWorkflowsDir lists the workflows directory in r without following a
+// symlink at its last element. It reports false when the directory is missing,
+// and warns when the path is not a directory or cannot be read, which includes
+// a path that leads outside r.
+func (s *ghaScanner) readWorkflowsDir(r *os.Root) ([]os.DirEntry, bool) {
+	info, err := r.Lstat(ghaWorkflowsRelpath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false
 	}
@@ -95,7 +100,7 @@ func (s *ghaScanner) readWorkflowsDir(wfDir string) ([]os.DirEntry, bool) {
 	}
 	var entries []os.DirEntry
 	if err == nil {
-		entries, err = os.ReadDir(wfDir)
+		entries, err = fs.ReadDir(r.FS(), ghaWorkflowsRelpath)
 	}
 	if err != nil {
 		s.opts.warn(ghaWorkflowsRelpath, "cannot be read")
@@ -113,7 +118,7 @@ func isYAMLFile(name string) bool {
 // not YAML are ignored; a symlink, other non-regular file or unreadable file is
 // skipped with a warning.
 func (s *ghaScanner) scanWorkflowFile(
-	wfDir string,
+	r *os.Root,
 	entry os.DirEntry,
 	addNode func(graph.Node),
 	addEdge func(graph.Edge),
@@ -121,12 +126,12 @@ func (s *ghaScanner) scanWorkflowFile(
 	if entry.IsDir() || !isYAMLFile(entry.Name()) {
 		return
 	}
-	relpath := filepath.ToSlash(filepath.Join(ghaWorkflowsRelpath, entry.Name()))
+	relpath := ghaWorkflowsRelpath + "/" + entry.Name()
 	if !entry.Type().IsRegular() {
 		s.opts.warn(relpath, "not a regular file")
 		return
 	}
-	raw, err := os.ReadFile(filepath.Join(wfDir, entry.Name()))
+	raw, err := r.ReadFile(relpath)
 	if err != nil {
 		s.opts.warn(relpath, "cannot be read")
 		return

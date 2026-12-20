@@ -4,10 +4,22 @@
 package scan
 
 import (
+	"os"
 	"testing"
 
 	"github.com/alexremn/keyspan/internal/graph"
 )
+
+// openRoot opens dir as an os.Root that is closed when the test ends.
+func openRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	return r
+}
 
 func codeownersNodeByID(nodes []graph.Node, id string) (graph.Node, bool) {
 	for _, n := range nodes {
@@ -67,7 +79,7 @@ func TestCodeownersScanProducesOwnerNodesAndEdges(t *testing.T) {
 	root := "testdata/gha/repo"
 
 	// Act
-	nodes, edges := scanCodeowners(root, ScanOptions{})
+	nodes, edges := scanCodeowners(openRoot(t, root), ScanOptions{})
 
 	// Assert: an Owner node for @org/ci-team exists with the team-keyed id.
 	ownerID := graph.NodeID(graph.NodeOwner, "team:@org/ci-team")
@@ -105,7 +117,7 @@ func TestCodeownersScanMissingFileIsNoOp(t *testing.T) {
 	root := t.TempDir()
 
 	// Act
-	nodes, edges := scanCodeowners(root, ScanOptions{})
+	nodes, edges := scanCodeowners(openRoot(t, root), ScanOptions{})
 
 	// Assert
 	if len(nodes) != 0 || len(edges) != 0 {
