@@ -26,6 +26,8 @@ func TestSecretRefs(t *testing.T) {
 		{"longer context name", `${{ my-secrets.A }}`, nil},
 		{"API group", `external-secrets.io/v1`, nil},
 		{"shell text outside an expression", `echo $secrets.A`, nil},
+		{"closing braces inside a literal", `${{ format('{{"token":"{0}"}}', secrets.A) }}`, []string{"A"}},
+		{"reference inside a literal", `${{ contains(x, 'secrets.A') }}`, nil},
 		{"not a string", 42, nil},
 	}
 	for _, tc := range cases {
@@ -49,6 +51,7 @@ func TestUsesAllSecrets(t *testing.T) {
 		{"wildcard", `${{ join(secrets.*, ',') }}`, true},
 		{"whole context next to a named secret", `${{ secrets.A || toJSON(secrets) }}`, true},
 		{"nested value", map[string]any{"run": []any{`${{ toJSON(secrets) }}`}}, true},
+		{"closing braces inside a literal", `${{ format('{{"a":{0}}}', toJSON(secrets)) }}`, true},
 		{"named secrets only", `${{ secrets.A || secrets['B-c'] }}`, false},
 		{"word in a string literal", `${{ contains(github.ref, 'secrets') }}`, false},
 		{"word in a literal with an escaped quote", `${{ contains(github.ref, 'it''s secrets') }}`, false},

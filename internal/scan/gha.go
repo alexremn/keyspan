@@ -251,11 +251,13 @@ func emitSecretReference(
 }
 
 // envSecrets maps each key of an env block to the secrets in its value. Keys
-// without a secret are kept, because they hide an outer key of the same name.
+// without a secret are left out, so they never hide an outer key that has one.
 func envSecrets(env any) map[string][]string {
 	out := map[string][]string{}
 	for k, v := range asMap(env) {
-		out[k] = secretRefs(v)
+		if refs := secretRefs(v); len(refs) > 0 {
+			out[k] = refs
+		}
 	}
 	return out
 }

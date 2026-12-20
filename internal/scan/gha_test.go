@@ -291,14 +291,9 @@ jobs:
   j:
     env:
       TOKEN: ${{ secrets.PRIMARY || secrets.FALLBACK }}
-      MODE: ${{ secrets.MODE }}
     steps:
       - name: deploy
         run: deploy.sh ${{ env.TOKEN }}
-      - name: override
-        env:
-          MODE: dry-run
-        run: deploy.sh ${{ env.MODE }}
 `})
 
 	job, deploy := "gha:.github/workflows/ci.yml#j", "gha:.github/workflows/ci.yml#j.deploy"
@@ -307,9 +302,28 @@ jobs:
 			t.Errorf("consumers of %s = %v, want [%s %s]", secret, got, job, deploy)
 		}
 	}
-	// The step replaces MODE with plain text, so it does not read the secret.
-	if got := ghaConsumersOf(nodes, edges, "MODE"); !slices.Equal(got, []string{job}) {
-		t.Errorf("consumers of MODE = %v, want [%s]", got, job)
+}
+
+func TestGHAScannerStepThatRedeclaresAnEnvKeyKeepsTheSecret(t *testing.T) {
+	for _, value := range []string{"${{ env.TOKEN }}", "${{ env.TOKEN || 'x' }}"} {
+		t.Run(value, func(t *testing.T) {
+			nodes, edges, _ := ghaScanFiles(t, map[string]string{"ci.yml": `
+jobs:
+  j:
+    env:
+      TOKEN: ${{ secrets.TOKEN }}
+    steps:
+      - name: deploy
+        env:
+          TOKEN: ` + value + `
+        run: deploy.sh ${{ env.TOKEN }}
+`})
+
+			want := []string{"gha:.github/workflows/ci.yml#j", "gha:.github/workflows/ci.yml#j.deploy"}
+			if got := ghaConsumersOf(nodes, edges, "TOKEN"); !slices.Equal(got, want) {
+				t.Fatalf("consumers of TOKEN = %v, want %v", got, want)
+			}
+		})
 	}
 }
 

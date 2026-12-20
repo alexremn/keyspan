@@ -5,8 +5,9 @@ package scan
 import "regexp"
 
 var (
-	// exprRe matches one `${{ ... }}` expression and captures its body.
-	exprRe = regexp.MustCompile(`(?s)\$\{\{(.*?)\}\}`)
+	// exprRe matches one `${{ ... }}` expression and captures its body. A `}}`
+	// inside a quoted literal does not end the expression.
+	exprRe = regexp.MustCompile(`(?s)\$\{\{((?:'[^']*'|[^'])*?)\}\}`)
 
 	// secretRefRe matches `secrets.NAME` or `secrets['NAME']` in an expression body.
 	secretRefRe = regexp.MustCompile(`(?i)(?:^|[^\w.-])secrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_-]*)|\[\s*'([^']+)'\s*\])`)
@@ -14,8 +15,10 @@ var (
 	// envExprRe matches a single `${{ env.NAME }}` expression and captures NAME.
 	envExprRe = regexp.MustCompile(`\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
 
-	// stringLiteralRe matches a quoted literal in an expression; '' escapes a quote.
-	stringLiteralRe = regexp.MustCompile(`'(?:[^']|'')*'`)
+	// literalOrRefRe matches, left to right, a quoted literal ('' escapes a quote)
+	// or a secret reference. A literal is matched first, so a reference inside one
+	// is skipped, while the literal in secrets['NAME'] stays part of its reference.
+	literalOrRefRe = regexp.MustCompile(`'(?:[^']|'')*'|` + secretRefRe.String())
 
 	// secretsWordRe matches the secrets context itself, not a property or a longer name.
 	secretsWordRe = regexp.MustCompile(`(?i)(?:^|[^\w.-])secrets(?:$|[^\w-])`)
@@ -27,8 +30,10 @@ func secretRefs(v any) []string {
 	found := map[string]bool{}
 	walkStrings(v, func(text string) {
 		for _, expr := range exprRe.FindAllStringSubmatch(text, -1) {
-			for _, ref := range secretRefRe.FindAllStringSubmatch(expr[1], -1) {
-				found[ref[1]+ref[2]] = true // only one of the two groups matches
+			for _, ref := range literalOrRefRe.FindAllStringSubmatch(expr[1], -1) {
+				if name := ref[1] + ref[2]; name != "" { // empty for a literal
+					found[name] = true
+				}
 			}
 		}
 	})
@@ -41,9 +46,7 @@ func usesAllSecrets(v any) bool {
 	found := false
 	walkStrings(v, func(text string) {
 		for _, expr := range exprRe.FindAllStringSubmatch(text, -1) {
-			// Blank the literals first, so that only real references are removed.
-			body := stringLiteralRe.ReplaceAllString(expr[1], "'_'")
-			body = secretRefRe.ReplaceAllString(body, " ")
+			body := literalOrRefRe.ReplaceAllString(expr[1], " ")
 			found = found || secretsWordRe.MatchString(body)
 		}
 	})
