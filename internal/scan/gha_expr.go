@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package scan
+
+import "regexp"
+
+var (
+	// exprRe matches one `${{ ... }}` expression and captures its body.
+	exprRe = regexp.MustCompile(`(?s)\$\{\{(.*?)\}\}`)
+
+	// secretRefRe matches `secrets.NAME` or `secrets['NAME']` in an expression body.
+	secretRefRe = regexp.MustCompile(`(?i)(?:^|[^\w.-])secrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_-]*)|\[\s*'([^']+)'\s*\])`)
+
+	// envExprRe matches a single `${{ env.NAME }}` expression and captures NAME.
+	envExprRe = regexp.MustCompile(`\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
+
+	// stringLiteralRe matches a quoted literal in an expression; '' escapes a quote.
+	stringLiteralRe = regexp.MustCompile(`'(?:[^']|'')*'`)
+
+	// secretsWordRe matches the secrets context itself, not a property or a longer name.
+	secretsWordRe = regexp.MustCompile(`(?i)(?:^|[^\w.-])secrets(?:$|[^\w-])`)
+)
+
+// secretRefs returns the distinct secret names, as written and sorted, that the
+// expressions in v's strings refer to.
+func secretRefs(v any) []string {
+	found := map[string]bool{}
+	walkStrings(v, func(text string) {
+		for _, expr := range exprRe.FindAllStringSubmatch(text, -1) {
+			for _, ref := range secretRefRe.FindAllStringSubmatch(expr[1], -1) {
+				found[ref[1]+ref[2]] = true // only one of the two groups matches
+			}
+		}
+	})
+	return sortedKeys(found)
+}
+
+// usesAllSecrets reports whether an expression in v uses the secrets context
+// without a visible name, as in toJSON(secrets) or secrets[matrix.name].
+func usesAllSecrets(v any) bool {
+	found := false
+	walkStrings(v, func(text string) {
+		for _, expr := range exprRe.FindAllStringSubmatch(text, -1) {
+			// Blank the literals first, so that only real references are removed.
+			body := stringLiteralRe.ReplaceAllString(expr[1], "'_'")
+			body = secretRefRe.ReplaceAllString(body, " ")
+			found = found || secretsWordRe.MatchString(body)
+		}
+	})
+	return found
+}
+
+// envRefs returns the distinct secrets that v reaches through one hop of
+// `${{ env.KEY }}`, where env maps each KEY to the secrets it is built from.
+func envRefs(v any, env map[string][]string) []string {
+	found := map[string]bool{}
+	walkStrings(v, func(text string) {
+		for _, ref := range envExprRe.FindAllStringSubmatch(text, -1) {
+			for _, secretName := range env[ref[1]] {
+				found[secretName] = true
+			}
+		}
+	})
+	return sortedKeys(found)
+}
+
+// walkStrings calls visit for every string value in a decoded YAML value.
+func walkStrings(v any, visit func(string)) {
+	switch v := v.(type) {
+	case string:
+		visit(v)
+	case []any:
+		for _, item := range v {
+			walkStrings(item, visit)
+		}
+	case map[string]any:
+		for _, item := range v {
+			walkStrings(item, visit)
+		}
+	case map[any]any:
+		for _, item := range v {
+			walkStrings(item, visit)
+		}
+	}
+}
