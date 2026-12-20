@@ -204,3 +204,22 @@ func TestHumanRenderNamesReposWhenSeveral(t *testing.T) {
 		})
 	}
 }
+
+func TestHumanRenderEscapesControlCharsInNames(t *testing.T) {
+	// Arrange: secret, consumer and owner names carrying an ESC byte.
+	res := humanFixtureResult()
+	res.Start.Name = "KEY\x1b[2J"
+	res.Consumers[0].Node.Name = "gha:ci.yml#job\x1b[31m"
+	res.Consumers[0].Owners = []graph.Node{{Type: graph.NodeOwner, Name: "@team\x1b]0;x"}}
+	var buf bytes.Buffer
+
+	// Act
+	if err := (&humanRenderer{}).Render(&buf, res, Options{}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+
+	// Assert
+	if strings.ContainsRune(buf.String(), 0x1b) {
+		t.Errorf("ESC byte reached the output:\n%q", buf.String())
+	}
+}

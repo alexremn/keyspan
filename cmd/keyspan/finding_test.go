@@ -3,9 +3,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -99,5 +102,62 @@ func TestUnrelatedFindingsAreNotLinked(t *testing.T) {
 	}
 	if correlates != 0 {
 		t.Errorf("correlates edges = %d, want 0", correlates)
+	}
+}
+
+// renderFinding runs blast-radius on the finding in the given format and
+// returns the output; HTML is returned with its embedded payload decoded.
+func renderFinding(t *testing.T, db, format, findingRef string, extra ...string) string {
+	t.Helper()
+	t.Cleanup(func() {
+		flagDB, flagFormat, flagMinConfidence, flagIncludeLocations = "./keyspan.db", "human", 0.50, false
+	})
+	root := newRootCmd()
+	out := &bytes.Buffer{}
+	root.SetOut(out)
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs(append([]string{"--db", db, "--format", format, "blast-radius", findingRef}, extra...))
+	if err := executeRoot(root); err != nil {
+		t.Fatalf("blast-radius %s: %v", format, err)
+	}
+	s := out.String()
+	if format != "html" {
+		return s
+	}
+	m := regexp.MustCompile(`id="keyspan-data">([^<]*)<`).FindStringSubmatch(s)
+	if m == nil {
+		t.Fatalf("html output has no keyspan-data payload")
+	}
+	payload, err := base64.StdEncoding.DecodeString(m[1])
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	return s + string(payload)
+}
+
+func TestFindingLocationHiddenByDefault(t *testing.T) {
+	// Arrange: a workflow using DATABASE_PASSWORD and a finding at config/app.env:7 naming it.
+	repo := scopeRepo(t, "shop", map[string]string{".github/workflows/ci.yml": workflowUsing("DATABASE_PASSWORD")})
+	db := scopeDB(t, repo)
+	record := `{"RuleID":"generic-api-key","File":"config/app.env","StartLine":7,"Fingerprint":"c:config/app.env:generic-api-key:7","Secret":"REDACTED","Match":"DATABASE_PASSWORD=REDACTED"}`
+	if err := scanInto(t, db, "ingest", "gitleaks", writeGitleaksReport(t, []string{record})); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	ref := "finding:" + graph.NodeID(graph.NodeFinding, "gitleaks:c:config/app.env:generic-api-key:7:0")
+
+	for _, format := range []string{"human", "json", "dot", "html"} {
+		t.Run(format, func(t *testing.T) {
+			// Act
+			hidden := renderFinding(t, db, format, ref)
+			shown := renderFinding(t, db, format, ref, "--include-locations")
+
+			// Assert
+			if strings.Contains(hidden, "app.env") {
+				t.Errorf("location in default %s output:\n%s", format, hidden)
+			}
+			if !strings.Contains(shown, "app.env") {
+				t.Errorf("location missing with --include-locations in %s output:\n%s", format, shown)
+			}
+		})
 	}
 }
