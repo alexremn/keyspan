@@ -44,7 +44,10 @@ func newBlastRadiusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "blast-radius <ref>",
 		Short: "Show what breaks if you rotate a credential, and who owns it",
-		Args:  wrapArgsUsage(cobra.ExactArgs(1)),
+		Long: "Show what breaks if you rotate a credential, and who owns it.\n\n" +
+			"<ref>: name:<n> (case-insensitive unless an exact match exists) | fp:<h> | " +
+			"finding:<id> | id:<id> (a secret node id, as printed by list) | bare (name, then fp)",
+		Args: wrapArgsUsage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref := args[0]
 
@@ -94,8 +97,14 @@ func listCandidates(cmd *cobra.Command, candidates []graph.Node) {
 	out := cmd.OutOrStdout()
 	fmt.Fprintln(out, "ambiguous ref; candidates:")
 	for _, n := range candidates {
-		fmt.Fprintf(out, "  %s  (%s) %s\n", n.ID, n.Type, n.Name)
+		fmt.Fprintf(out, "  %s\n", candidateLine(n))
 	}
+}
+
+// candidateLine formats an ambiguous-ref candidate. It starts with id:<id> so
+// it can be copied as a ref.
+func candidateLine(n graph.Node) string {
+	return fmt.Sprintf("id:%s  (%s) %s", n.ID, n.Type, n.Name)
 }
 
 // outputWriter returns the target for rendered output: a file when --out is set,

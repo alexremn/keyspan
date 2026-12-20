@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `keyspan list` shows every secret with its id and consumer count (`--format
+  human|json`). Refs accept `id:<id>`, and the candidates printed for an ambiguous
+  ref now start with `id:<id>` so they can be passed back in. `name:` ignores case
+  unless an exact match exists.
+
 ### Fixed
 
 - `scan` now also finds GitHub Actions secrets named in `env` blocks,
