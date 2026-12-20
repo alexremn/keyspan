@@ -201,7 +201,7 @@ func (s *k8sScanner) consumerNode(ns, kind, name, container string) graph.Node {
 	return graph.Node{
 		ID:   graph.NodeID(graph.NodeConsumer, canonicalKey),
 		Type: graph.NodeConsumer,
-		Name: fmt.Sprintf("%s/%s/%s [%s]", ns, kind, name, container),
+		Name: inNamespace(ns, fmt.Sprintf("%s/%s [%s]", kind, name, container)),
 		Attrs: map[string]string{
 			"surface":   "k8s",
 			"kind":      kind,
@@ -449,7 +449,7 @@ func (s *k8sScanner) externalSecretConsumer(ns, name, target string, remoteKeys 
 	return graph.Node{
 		ID:   graph.NodeID(graph.NodeConsumer, fmt.Sprintf("k8s:%s/%s/ExternalSecret/%s", s.opts.Repo, ns, name)),
 		Type: graph.NodeConsumer,
-		Name: fmt.Sprintf("%s/ExternalSecret/%s", ns, name),
+		Name: inNamespace(ns, "ExternalSecret/"+name),
 		Attrs: map[string]string{
 			"surface":         "k8s",
 			"kind":            "ExternalSecret",
@@ -509,6 +509,14 @@ func metaName(doc map[string]any) string {
 	meta, _ := doc["metadata"].(map[string]any)
 	name, _ := meta["name"].(string)
 	return name
+}
+
+// inNamespace prefixes a consumer's display name with ns/, unless ns is empty.
+func inNamespace(ns, name string) string {
+	if ns == "" {
+		return name
+	}
+	return ns + "/" + name
 }
 
 // metaNamespace extracts metadata.namespace; "" if absent. The namespace a
