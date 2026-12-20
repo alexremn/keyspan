@@ -49,34 +49,11 @@ func runScan(cmd *cobra.Command, roots []string) error {
 	var warnings int
 	opts := scan.ScanOptions{Salt: s.Salt(), FingerprintInline: flagFingerprintInline}
 	for _, root := range roots {
-		// A workflow file is visited by both the GHA and the k8s scanner; report
-		// each (file, reason) pair once per root.
-		reported := map[[2]string]bool{}
-		opts.Warn = func(file, reason string) {
-			key := [2]string{file, reason}
-			if reported[key] {
-				return
-			}
-			reported[key] = true
-			warnings++
-			fmt.Fprintf(cmd.ErrOrStderr(), "keyspan: warning: %s: %s\n", file, reason)
+		n, err := scanRoot(cmd, s, runID, root, opts)
+		if err != nil {
+			return err
 		}
-		for _, scanner := range scan.Scanners(opts) {
-			nodes, edges, err := scanner.Scan(cmd.Context(), root)
-			if err != nil {
-				return fmt.Errorf("%s scan %q: %w", scanner.Name(), root, err)
-			}
-			for _, n := range nodes {
-				if err := s.UpsertNode(runID, n); err != nil {
-					return fmt.Errorf("upsert node: %w", err)
-				}
-			}
-			for _, e := range edges {
-				if err := s.UpsertEdge(runID, e); err != nil {
-					return fmt.Errorf("upsert edge: %w", err)
-				}
-			}
-		}
+		warnings += n
 	}
 
 	g, err := s.LoadGraph()
@@ -94,4 +71,38 @@ func runScan(cmd *cobra.Command, roots []string) error {
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), summary)
 	return nil
+}
+
+// scanRoot runs every scanner over one root, upserts what they emit under runID,
+// and returns the number of distinct warnings. A workflow file is visited by both
+// the GHA and the k8s scanner, so each (file, reason) pair is reported once.
+func scanRoot(cmd *cobra.Command, s *store.Store, runID int64, root string, opts scan.ScanOptions) (int, error) {
+	var warnings int
+	reported := map[[2]string]bool{}
+	opts.Warn = func(file, reason string) {
+		key := [2]string{file, reason}
+		if reported[key] {
+			return
+		}
+		reported[key] = true
+		warnings++
+		fmt.Fprintf(cmd.ErrOrStderr(), "keyspan: warning: %s: %s\n", file, reason)
+	}
+	for _, scanner := range scan.Scanners(opts) {
+		nodes, edges, err := scanner.Scan(cmd.Context(), root)
+		if err != nil {
+			return warnings, fmt.Errorf("%s scan %q: %w", scanner.Name(), root, err)
+		}
+		for _, n := range nodes {
+			if err := s.UpsertNode(runID, n); err != nil {
+				return warnings, fmt.Errorf("upsert node: %w", err)
+			}
+		}
+		for _, e := range edges {
+			if err := s.UpsertEdge(runID, e); err != nil {
+				return warnings, fmt.Errorf("upsert edge: %w", err)
+			}
+		}
+	}
+	return warnings, nil
 }
