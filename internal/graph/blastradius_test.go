@@ -136,6 +136,47 @@ func TestGraphResolveRefMultiMatchReturnsCandidates(t *testing.T) {
 	}
 }
 
+func TestGraphResolveRefNameIgnoresCase(t *testing.T) {
+	g := New()
+	db := brSecret("DATABASE_PASSWORD", "")
+	g.AddNode(db)
+	if id, _, err := g.ResolveRef("name:database_password"); err != nil || id != db.ID {
+		t.Fatalf("case-insensitive name: id=%q err=%v", id, err)
+	}
+
+	upper := Node{ID: "id-upper", Type: NodeSecret, Name: "TOKEN", Attrs: map[string]string{}}
+	lower := Node{ID: "id-lower", Type: NodeSecret, Name: "token", Attrs: map[string]string{}}
+	g.AddNode(upper)
+	g.AddNode(lower)
+	if id, _, err := g.ResolveRef("name:TOKEN"); err != nil || id != upper.ID {
+		t.Fatalf("exact TOKEN: id=%q err=%v", id, err)
+	}
+	if id, _, err := g.ResolveRef("name:token"); err != nil || id != lower.ID {
+		t.Fatalf("exact token: id=%q err=%v", id, err)
+	}
+	if _, cands, err := g.ResolveRef("name:Token"); err == nil || len(cands) != 2 {
+		t.Fatalf("name:Token: cands=%d err=%v, want 2 candidates", len(cands), err)
+	}
+}
+
+func TestGraphResolveRefByID(t *testing.T) {
+	g := New()
+	s := brSecret("aws_key", "")
+	c := brConsumer("gha:ci")
+	g.AddNode(s)
+	g.AddNode(c)
+
+	if id, _, err := g.ResolveRef("id:" + s.ID); err != nil || id != s.ID {
+		t.Fatalf("id ref: id=%q err=%v", id, err)
+	}
+	if _, _, err := g.ResolveRef("id:unknown"); err == nil {
+		t.Fatal("unknown id: expected error")
+	}
+	if _, _, err := g.ResolveRef("id:" + c.ID); err == nil {
+		t.Fatal("consumer id: expected error")
+	}
+}
+
 func TestGraphResolveRefNoMatch(t *testing.T) {
 	g := New()
 	if _, _, err := g.ResolveRef("name:nope"); err == nil {

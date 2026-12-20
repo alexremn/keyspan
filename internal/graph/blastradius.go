@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/alexremn/keyspan/internal/normalize"
 )
 
 // consumerEdgeTypes are the structural edges that point Consumer/Finding -> Secret.
@@ -20,13 +22,19 @@ var consumerEdgeTypes = map[EdgeType]bool{
 }
 
 // ResolveRef maps a ref to a node id. Grammar: name:<n> | fp:<h> | finding:<id> |
-// bare (tried as name then fp). Returns candidates when a name is ambiguous.
+// id:<id> (secret nodes only) | bare (tried as name then fp). Returns candidates when a name is ambiguous.
 func (g *Graph) ResolveRef(ref string) (string, []Node, error) {
 	switch {
 	case strings.HasPrefix(ref, "name:"):
 		return g.resolveByName(strings.TrimPrefix(ref, "name:"))
 	case strings.HasPrefix(ref, "fp:"):
 		return g.resolveByFingerprint(strings.TrimPrefix(ref, "fp:"))
+	case strings.HasPrefix(ref, "id:"):
+		id := strings.TrimPrefix(ref, "id:")
+		if n, ok := g.nodes[id]; ok && n.Type == NodeSecret {
+			return id, nil, nil
+		}
+		return "", nil, fmt.Errorf("no secret node with id %q", id)
 	case strings.HasPrefix(ref, "finding:"):
 		id := strings.TrimPrefix(ref, "finding:")
 		if n, ok := g.nodes[id]; ok && n.Type == NodeFinding {
@@ -45,12 +53,25 @@ func (g *Graph) ResolveRef(ref string) (string, []Node, error) {
 	}
 }
 
+// resolveByName prefers exact name matches; only without one does it compare
+// normalize.IdentityName, so name:token still finds TOKEN.
 func (g *Graph) resolveByName(name string) (string, []Node, error) {
-	var matches []Node
+	var exact, folded []Node
+	identity := normalize.IdentityName(name)
 	for _, n := range g.nodes {
-		if n.Type == NodeSecret && n.Name == name {
-			matches = append(matches, n)
+		if n.Type != NodeSecret {
+			continue
 		}
+		if n.Name == name {
+			exact = append(exact, n)
+		}
+		if normalize.IdentityName(n.Name) == identity {
+			folded = append(folded, n)
+		}
+	}
+	matches := exact
+	if len(matches) == 0 {
+		matches = folded
 	}
 	return pickOne(matches, fmt.Sprintf("name %q", name))
 }

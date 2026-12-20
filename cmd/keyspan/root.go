@@ -74,6 +74,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newScanCmd())
 	root.AddCommand(newRecorrelateCmd())
 	root.AddCommand(newExportCmd())
+	root.AddCommand(newListCmd())
 
 	return root
 }

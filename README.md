@@ -121,7 +121,8 @@ keyspan scan <path...>                 populate/upsert graph from GHA + k8s surf
 keyspan ingest gitleaks <report.json>
 keyspan ingest trufflehog <report.json>
 keyspan recorrelate                    recompute correlation over the current graph
-keyspan blast-radius <ref>             the headline query (name:<n> | fp:<h> | finding:<id>)
+keyspan list [--format human|json]     list every secret with its id and consumer count
+keyspan blast-radius <ref>             the headline query (name:<n> | fp:<h> | finding:<id> | id:<id>)
 keyspan export --format dot|html|json [--out FILE]
 keyspan version
 ```

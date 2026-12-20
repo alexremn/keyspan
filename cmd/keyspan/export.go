@@ -25,13 +25,13 @@ func newExportCmd() *cobra.Command {
 		RunE: runExport,
 	}
 	cmd.Flags().StringVar(&flagExportRef, "ref", "",
-		"secret ref: name:<n> | fp:<hash> | finding:<id> | bare (required)")
+		"secret ref: name:<n> | fp:<hash> | finding:<id> | id:<id> | bare (required)")
 	return cmd
 }
 
 func runExport(cmd *cobra.Command, _ []string) error {
 	if flagExportRef == "" {
-		return fmt.Errorf("%w: --ref is required (name:<n> | fp:<hash> | finding:<id>)", errUsage)
+		return fmt.Errorf("%w: --ref is required (name:<n> | fp:<hash> | finding:<id> | id:<id>)", errUsage)
 	}
 
 	st, err := store.Open(flagDB)
@@ -50,7 +50,7 @@ func runExport(cmd *cobra.Command, _ []string) error {
 		if len(candidates) > 1 {
 			cmd.PrintErrln("multiple matches for ref:")
 			for _, c := range candidates {
-				cmd.PrintErrf("  %s (%s)\n", c.Name, c.Type)
+				cmd.PrintErrf("  %s\n", candidateLine(c))
 			}
 			return fmt.Errorf("%w: %q matched %d nodes", errMultiMatch, flagExportRef, len(candidates))
 		}
