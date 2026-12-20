@@ -83,3 +83,19 @@ func TestRenderDOTEscapesQuotesInName(t *testing.T) {
 		t.Fatalf("expected escaped quote in DOT label, got:\n%s", out)
 	}
 }
+
+func TestDotEscapeNeutralizesControlCharacters(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"carriage return", "a\rb", `a\rb`},
+		{"escape byte", "a\x1bb", `ab`},
+		{"delete", "a\x7fb", `ab`},
+		{"quote and newline", "a\"\nb", `a\"\nb`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := dotEscape(tt.in); got != tt.want {
+				t.Errorf("dotEscape(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
