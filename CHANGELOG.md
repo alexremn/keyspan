@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   YAML) no longer aborts `scan`. It is skipped with a warning on stderr that
   names the file and the reason, and the summary line counts the warnings.
   `.git` and `node_modules` are no longer walked.
+- The GitHub Action works in other repositories. It builds keyspan from its own
+  source, finds secrets in the changed YAML files with keyspan itself (uppercase
+  names and `external-secrets.io` manifests now match), queries them against the
+  whole graph, and updates a single PR comment instead of adding one per run. On
+  public repositories it hides locations as well as names; when it cannot comment
+  (a fork's read-only token) it warns and keeps the report in the job summary.
+  Pin it as `alexremn/keyspan/action@v1.1.0`.
 - The error for a database with a different schema version now says to delete the
   DB file. It suggested a `--rebuild` flag that does not exist.
 

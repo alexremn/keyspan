@@ -5,6 +5,9 @@ package action_test
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -116,6 +119,71 @@ func TestAction71ManifestIsCompositeWithRequiredInputs(t *testing.T) {
 	for _, k := range wantEnv {
 		if _, ok := final.Env[k]; !ok {
 			t.Errorf("final step missing env %q", k)
+		}
+	}
+}
+
+func loadManifest(t *testing.T) actionManifest {
+	t.Helper()
+	raw, err := os.ReadFile("action.yml")
+	if err != nil {
+		t.Fatalf("read action.yml: %v", err)
+	}
+	var m actionManifest
+	if err := yaml.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal action.yml: %v", err)
+	}
+	return m
+}
+
+func TestActionBuildsOutsideItsOwnRepo(t *testing.T) {
+	// Arrange: the runner's checkout is an unrelated, empty directory.
+	var script string
+	for _, s := range loadManifest(t).Runs.Steps {
+		if s.Name == "Build keyspan" {
+			script = s.Run
+		}
+	}
+	actionPath, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatalf("abs action path: %v", err)
+	}
+	runnerTemp := t.TempDir()
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(),
+		"GITHUB_ACTION_PATH="+actionPath,
+		"RUNNER_TEMP="+runnerTemp,
+		"GITHUB_PATH="+filepath.Join(runnerTemp, "github_path"),
+	)
+
+	// Act
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build step failed: %v\n%s", err, out)
+	}
+
+	// Assert
+	if out, err := exec.Command(filepath.Join(runnerTemp, "keyspan"), "version").CombinedOutput(); err != nil {
+		t.Fatalf("built keyspan does not run: %v\n%s", err, out)
+	}
+}
+
+func TestActionPassesThePullRequestNumber(t *testing.T) {
+	steps := loadManifest(t).Runs.Steps
+	final := steps[len(steps)-1]
+
+	if got := final.Env["KEYSPAN_PR_NUMBER"]; got != "${{ github.event.pull_request.number }}" {
+		t.Errorf("KEYSPAN_PR_NUMBER = %q, want the pull request number", got)
+	}
+	if got := final.Env["GH_TOKEN"]; got != "${{ github.token }}" {
+		t.Errorf("GH_TOKEN = %q, want github.token", got)
+	}
+}
+
+func TestActionRunScriptsUseNoInlineExpressions(t *testing.T) {
+	for _, s := range loadManifest(t).Runs.Steps {
+		if strings.Contains(s.Run, "${{") {
+			t.Errorf("step %q puts an expression in its script; pass it through env", s.Name)
 		}
 	}
 }

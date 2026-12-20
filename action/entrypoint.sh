@@ -1,172 +1,158 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# entrypoint.sh — compute the secrets touched by a PR diff, run keyspan
-# blast-radius for each, and emit a masked-by-default markdown PR comment.
+# entrypoint.sh — find the secrets used by the YAML files a PR changes, run
+# keyspan blast-radius for each against the full DB, and post a
+# masked-by-default markdown report as a PR comment and to the step summary.
 #
-# Required env (set by action.yml or by the smoke test):
+# Everything from the PR is untrusted: file names, file contents, secret names.
+#
+# Env (set by action.yml):
 #   KEYSPAN_BIN, KEYSPAN_DB, KEYSPAN_PATH, KEYSPAN_MIN_CONFIDENCE
 #   KEYSPAN_REVEAL_NAMES, KEYSPAN_INCLUDE_LOCATIONS, KEYSPAN_IS_PUBLIC
-# Optional test seams:
-#   KEYSPAN_DIFF_FILE   — file with one changed path per line (skips git diff)
-#   KEYSPAN_COMMENT_OUT — write the rendered markdown here (default: stdout)
-#   KEYSPAN_SKIP_POST   — when "1", do not post to GitHub
+#   KEYSPAN_BASE_SHA, KEYSPAN_HEAD_SHA (default HEAD~1, HEAD)
+#   GH_TOKEN, GITHUB_REPOSITORY, KEYSPAN_PR_NUMBER (comment is posted only
+#   when all three are set), GITHUB_STEP_SUMMARY
 set -euo pipefail
 
-# --- config with defaults -------------------------------------------------
 KEYSPAN_BIN="${KEYSPAN_BIN:-keyspan}"
 KEYSPAN_DB="${KEYSPAN_DB:?KEYSPAN_DB is required}"
+KEYSPAN_PATH="${KEYSPAN_PATH:-.}"
 KEYSPAN_MIN_CONFIDENCE="${KEYSPAN_MIN_CONFIDENCE:-0.50}"
-KEYSPAN_REVEAL_NAMES="${KEYSPAN_REVEAL_NAMES:-false}"
-KEYSPAN_INCLUDE_LOCATIONS="${KEYSPAN_INCLUDE_LOCATIONS:-false}"
-KEYSPAN_IS_PUBLIC="${KEYSPAN_IS_PUBLIC:-false}"
-KEYSPAN_BASE_SHA="${KEYSPAN_BASE_SHA:-}"
-KEYSPAN_HEAD_SHA="${KEYSPAN_HEAD_SHA:-}"
+reveal_names="${KEYSPAN_REVEAL_NAMES:-false}"
+include_locations="${KEYSPAN_INCLUDE_LOCATIONS:-false}"
+base="${KEYSPAN_BASE_SHA:-HEAD~1}"
+head="${KEYSPAN_HEAD_SHA:-HEAD}"
+marker="<!-- keyspan -->"
 
-reveal_names="$KEYSPAN_REVEAL_NAMES"
-warning=""
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
 
 # --- public-repo guard ----------------------------------------------------
 # A blast-radius comment on a public PR can leak infra topology. Force masked
-# output and warn (do not fail) unless the caller has explicitly accepted it.
-if [ "$KEYSPAN_IS_PUBLIC" = "true" ] && [ "$reveal_names" = "true" ]; then
+# output and warn (do not fail).
+warning=""
+if [ "${KEYSPAN_IS_PUBLIC:-false}" = "true" ]; then
+  if [ "$reveal_names" = "true" ] || [ "$include_locations" = "true" ]; then
+    warning="> :warning: This is a **public repository**. Secret names and locations stay hidden despite \`reveal-names\` or \`include-locations\`, to avoid leaking infrastructure topology. Run keyspan locally or on a private mirror to see them."
+  fi
   reveal_names="false"
-  warning="> :warning: This is a **public repository**. Secret names are kept masked despite \`reveal-names: true\` to avoid leaking infrastructure topology. Run keyspan locally or on a private mirror to reveal names."
+  include_locations="false"
 fi
 
-# --- changed files in the PR diff ----------------------------------------
-changed_files=""
-if [ -n "${KEYSPAN_DIFF_FILE:-}" ]; then
-  changed_files="$(cat "$KEYSPAN_DIFF_FILE")"
-elif [ -n "$KEYSPAN_BASE_SHA" ] && [ -n "$KEYSPAN_HEAD_SHA" ]; then
-  changed_files="$(git diff --name-only "$KEYSPAN_BASE_SHA" "$KEYSPAN_HEAD_SHA")"
-else
-  changed_files="$(git diff --name-only HEAD~1 HEAD)"
+# copy_changed_yaml copies the YAML files the PR adds or modifies under
+# KEYSPAN_PATH into $1, keeping their paths relative to KEYSPAN_PATH. It skips
+# symlinks, names with control characters and anything resolving outside.
+copy_changed_yaml() {
+  local tree="$1" top root path real rel
+  top="$(git rev-parse --show-toplevel)"
+  root="$(realpath -e -- "$KEYSPAN_PATH")"
+  git diff -z --name-only --diff-filter=d "$base...$head" > "$work/changed"
+  while IFS= read -r -d '' path; do
+    case "$path" in
+      *.[yY][mM][lL] | *.[yY][aA][mM][lL]) ;;
+      *) continue ;;
+    esac
+    [[ "$path" == *[[:cntrl:]]* ]] && continue
+    [ -L "$top/$path" ] && continue
+    real="$(realpath -e -- "$top/$path" 2>/dev/null)" || continue
+    case "$real" in "$root"/*) ;; *) continue ;; esac
+    [ -f "$real" ] || continue
+    rel="${real#"$root"/}"
+    mkdir -p -- "$tree/$(dirname -- "$rel")"
+    cp -- "$real" "$tree/$rel"
+  done < "$work/changed"
+}
+
+# render_secret prints the markdown section for one blast-radius JSON on stdin.
+# Untrusted strings go inside a code span, with the characters that could end
+# the span, a table cell or a line removed.
+render_secret() {
+  jq -r --arg reveal "$reveal_names" --arg locs "$include_locations" '
+    def cell: (. // "" | tostring | gsub("[`|[:cntrl:]]"; "")) as $s
+      | if $s == "" then "-" else "`" + $s + "`" end;
+    def location: (.chain[0].provenance.locations // [])[0]
+      | if . == null then "-"
+        elif .line > 0 then "\(.file):\(.line)" | cell
+        else .file | cell end;
+    def cols: ["Consumer", "Band"]
+      + (if $reveal == "true" then ["Name"] else [] end)
+      + (if $locs == "true" then ["Location"] else [] end);
+    def row: [(.node.attrs.surface // "consumer"), (.band | ascii_upcase[0:1] + .[1:])]
+      + (if $reveal == "true" then [.node.name | cell] else [] end)
+      + (if $locs == "true" then [location] else [] end);
+    def line: "| " + join(" | ") + " |";
+    (if $reveal == "true" then "### Secret \(.start.name | cell)" else "### secret (masked)" end)
+      + " — \(.consumers | length) consumer(s)",
+    "",
+    (cols | line),
+    (cols | map("---") | line),
+    (.consumers[] | row | line),
+    ""'
+}
+
+# --- secrets in the changed files ------------------------------------------
+# Scan only the changed files to learn which secrets they use, then query each
+# by ID against the full DB so correlations with unchanged files still count.
+mkdir "$work/tree"
+copy_changed_yaml "$work/tree"
+"$KEYSPAN_BIN" --db "$work/touched.db" scan "$work/tree" > /dev/null
+ids="$("$KEYSPAN_BIN" --db "$work/touched.db" list --format json | jq -r '.[].id')"
+
+loc_flag=()
+if [ "$include_locations" = "true" ]; then
+  loc_flag=(--include-locations)
 fi
 
-# Extract the secret NAMES referenced in changed workflow/manifest files. We
-# query keyspan per secret name (ResolveRef accepts name:/fp:/finding:, NOT a
-# file path), so we resolve names here from file content. keyspan stores names
-# canonically lowercased (normalize.IdentityName), so we lowercase to match.
-touched_secrets=""
-while IFS= read -r f; do
-  [ -z "$f" ] && continue
-  case "$f" in
-    *.yml|*.yaml) ;;   # GHA workflows + k8s/ESO manifests
-    *) continue ;;
-  esac
-  [ -f "$f" ] || continue
-  # GHA: ${{ secrets.NAME }}
-  while IFS= read -r n; do
-    [ -n "$n" ] && touched_secrets+="${n#secrets.}"$'\n'
-  done < <(grep -hoE 'secrets\.[A-Za-z_][A-Za-z0-9_]*' "$f" 2>/dev/null || true)
-  # k8s: the `name:` adjacent to secretKeyRef:/secretRef:
-  while IFS= read -r n; do
-    [ -n "$n" ] && touched_secrets+="$n"$'\n'
-  done < <(grep -hA1 -E 'secretKeyRef:|secretRef:' "$f" 2>/dev/null \
-            | grep -oE 'name:[[:space:]]*[A-Za-z0-9_-]+' | awk '{print $2}' || true)
-  # k8s: volumes[].secret.secretName (hyphen included for names like database-password)
-  while IFS= read -r n; do
-    [ -n "$n" ] && touched_secrets+="$n"$'\n'
-  done < <(grep -oE 'secretName:[[:space:]]*[A-Za-z0-9_-]+' "$f" 2>/dev/null | awk '{print $2}' || true)
-done <<< "$changed_files"
-
-# Dedup + lowercase to match keyspan's canonical names.
-touched_secrets="$(printf '%s' "$touched_secrets" | tr '[:upper:]' '[:lower:]' | sort -u | sed '/^$/d')"
+sections=""
+total=0
+for id in $ids; do
+  rc=0
+  json="$("$KEYSPAN_BIN" --db "$KEYSPAN_DB" --min-confidence "$KEYSPAN_MIN_CONFIDENCE" \
+    blast-radius "id:$id" --format json "${loc_flag[@]}")" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    continue # not in the full DB: nothing to report
+  elif [ "$rc" -ne 0 ]; then
+    exit "$rc"
+  fi
+  sections+="$(printf '%s' "$json" | render_secret)"$'\n\n'
+  total=$((total + $(printf '%s' "$json" | jq '.consumers | length')))
+done
 
 # --- markdown assembly ----------------------------------------------------
-emit() { printf '%s\n' "$1"; }
-md=""
-md+="## keyspan — secret blast radius"$'\n\n'
+md="$marker"$'\n'"## keyspan — secret blast radius"$'\n\n'
 if [ -n "$warning" ]; then
   md+="$warning"$'\n\n'
 fi
-
-if [ -z "${touched_secrets//[$'\n']/}" ]; then
+if [ -z "$sections" ]; then
   md+="No secret surfaces touched by this PR diff. :white_check_mark:"$'\n'
 else
-  # One blast-radius query per touched secret name, aggregated.
-  total_consumers=0
-  rows=""
-  while IFS= read -r secret; do
-    [ -z "$secret" ] && continue
-    json="$("$KEYSPAN_BIN" --db "$KEYSPAN_DB" \
-      --min-confidence "$KEYSPAN_MIN_CONFIDENCE" \
-      blast-radius "name:$secret" --format json || true)"
-    [ -z "$json" ] && continue
-
-    # Aggregate consumer count and bands with jq (snake_case schema, §Foundations).
-    count="$(printf '%s' "$json" | jq '[.consumers[]] | length')"
-    total_consumers=$((total_consumers + count))
-
-    if [ "$reveal_names" = "true" ]; then
-      sname="$(printf '%s' "$json" | jq -r '.start.name')"
-    else
-      sname="«secret»"
-    fi
-
-    # Per-consumer rows: type + band (+ name/location only when opted in).
-    while IFS=$'\t' read -r ctype cband cname cloc; do
-      [ -z "$ctype" ] && continue
-      row="| $ctype | $cband |"
-      if [ "$reveal_names" = "true" ]; then
-        row+=" $cname |"
-      fi
-      if [ "$KEYSPAN_INCLUDE_LOCATIONS" = "true" ]; then
-        row+=" $cloc |"
-      fi
-      rows+="$row"$'\n'
-    done < <(printf '%s' "$json" | jq -r '
-      .consumers[] |
-      [ (.node.attrs.surface // "consumer"),
-        (.band | ascii_upcase[0:1] + .[1:]),
-        (.node.name // ""),
-        ( (.chain[0].provenance.locations // [])
-          | if length > 0
-            then "\(.[0].file):\(.[0].line)"
-            else "-" end ) ]
-      | @tsv')
-
-    if [ "$reveal_names" = "true" ]; then
-      md+="### Secret \`$sname\` — $count consumer(s)"$'\n\n'
-    else
-      md+="### secret (masked) — $count consumer(s)"$'\n\n'
-    fi
-  done <<< "$touched_secrets"
-
-  header="| Consumer | Band |"
-  sep="| --- | --- |"
-  if [ "$reveal_names" = "true" ]; then
-    header+=" Name |"; sep+=" --- |"
-  fi
-  if [ "$KEYSPAN_INCLUDE_LOCATIONS" = "true" ]; then
-    header+=" Location |"; sep+=" --- |"
-  fi
-  md+="$header"$'\n'"$sep"$'\n'"$rows"$'\n'
-  md+="_Total consumers across touched refs: ${total_consumers}_"$'\n'
+  md+="$sections"
+  md+="_Total consumers across touched secrets: ${total}_"$'\n'
 fi
 
-# --- output ---------------------------------------------------------------
-if [ -n "${KEYSPAN_COMMENT_OUT:-}" ]; then
-  emit "$md" > "$KEYSPAN_COMMENT_OUT"
-else
-  emit "$md"
-fi
+printf '%s\n' "$md"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  emit "$md" >> "$GITHUB_STEP_SUMMARY"
+  printf '%s\n' "$md" >> "$GITHUB_STEP_SUMMARY"
 fi
 
-# --- post to GitHub (skipped under test) ----------------------------------
-if [ "${KEYSPAN_SKIP_POST:-0}" = "1" ]; then
+# --- post to GitHub ---------------------------------------------------------
+# post_comment updates this action's earlier comment on the PR, or creates one
+# when the PR touches a secret surface.
+post_comment() {
+  local endpoint="repos/$GITHUB_REPOSITORY/issues/$KEYSPAN_PR_NUMBER/comments" ids
+  ids="$(gh api --paginate "$endpoint" --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")" || return 1
+  if [ -n "$ids" ]; then
+    gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" -f body="$md" > /dev/null
+  elif [ -n "$sections" ]; then
+    gh api --method POST "$endpoint" -f body="$md" > /dev/null
+  fi
+}
+
+if [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${KEYSPAN_PR_NUMBER:-}" ]; then
+  echo "keyspan: GH_TOKEN, GITHUB_REPOSITORY or KEYSPAN_PR_NUMBER missing; not posting a comment" >&2
   exit 0
 fi
-if [ -z "${GITHUB_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${KEYSPAN_PR_NUMBER:-}" ]; then
-  echo "keyspan: GITHUB_TOKEN/REPOSITORY/PR_NUMBER missing; printed comment instead of posting" >&2
-  exit 0
+if ! post_comment; then
+  echo "::warning::keyspan could not post the PR comment. Pull requests from forks get a read-only token. The report is in the job summary."
 fi
-api="https://api.github.com/repos/${GITHUB_REPOSITORY}/issues/${KEYSPAN_PR_NUMBER}/comments"
-jq -n --arg body "$md" '{body: $body}' \
-  | curl -sS -X POST "$api" \
-      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-      -H "Accept: application/vnd.github+json" \
-      --data-binary @- >/dev/null

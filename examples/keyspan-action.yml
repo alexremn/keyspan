@@ -24,7 +24,7 @@ jobs:
           fetch-depth: 0 # full history so the PR diff can be computed
 
       - name: keyspan blast radius (masked by default)
-        uses: alexremn/keyspan/action@v1
+        uses: alexremn/keyspan/action@v1.1.0
         with:
           path: "."
           min-confidence: "0.50"

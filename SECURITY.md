@@ -34,9 +34,9 @@ artifacts it **writes** are sensitive and must be handled as confidential:
   topology. Treat them as you would an inventory of your secrets.
 - Locations (`File:Line`) are **omitted by default** in JSON/DOT/HTML output;
   enabling `--include-locations` makes reports more sensitive.
-- On public repositories, the GitHub Action masks secret names and guards
-  itself behind explicit opt-in, because a blast-radius comment can leak infra
-  topology.
+- On public repositories, the GitHub Action always hides secret names and
+  locations, whatever its inputs say, because a blast-radius comment can leak
+  infra topology.
 
 ## Honest Persistence Statement
 

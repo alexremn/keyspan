@@ -4,6 +4,8 @@
 package action_test
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,192 +13,246 @@ import (
 	"testing"
 )
 
-// fakeKeyspan writes a tiny shell stub named "keyspan" into dir that, for a
-// `blast-radius ... --format json` invocation, echoes the QueryResult fixture,
-// and for any other subcommand exits 0. Returns the stub path.
-func writeFakeKeyspan(t *testing.T, dir, fixtureJSON string) string {
-	t.Helper()
-	stub := filepath.Join(dir, "keyspan")
-	body := "#!/usr/bin/env bash\n" +
-		"set -euo pipefail\n" +
-		"for a in \"$@\"; do\n" +
-		"  if [ \"$a\" = \"blast-radius\" ]; then\n" +
-		"    cat " + shellQuote(fixtureJSON) + "\n" +
-		"    exit 0\n" +
-		"  fi\n" +
-		"done\n" +
-		"exit 0\n"
-	if err := os.WriteFile(stub, []byte(body), 0o755); err != nil {
-		t.Fatalf("write fake keyspan: %v", err)
+// keyspanBin is the real CLI, built once for the whole package.
+var keyspanBin string
+
+func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "keyspan-action-test")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
-	return stub
+	defer os.RemoveAll(dir)
+	keyspanBin = filepath.Join(dir, "keyspan")
+	if out, err := exec.Command("go", "build", "-o", keyspanBin, "../cmd/keyspan").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "build keyspan: %v\n%s", err, out)
+		return 1
+	}
+	return m.Run()
 }
 
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+// prRepo is a git repository with a base commit and a head commit.
+type prRepo struct{ dir, base, head string }
 
-// runEntrypoint runs entrypoint.sh with a controlled env and returns the
-// markdown written to the comment file plus the process exit code.
-func runEntrypoint(t *testing.T, env map[string]string) (markdown string, exitCode int) {
+// newPR commits what base writes, then what head changes. Either may be nil.
+func newPR(t *testing.T, base, head func(dir string)) prRepo {
+	t.Helper()
+	dir := t.TempDir()
+	git(t, dir, "init", "-q")
+	pr := prRepo{dir: dir}
+	for _, step := range []func(string){base, head} {
+		if step != nil {
+			step(dir)
+		}
+		git(t, dir, "add", "-A")
+		git(t, dir, "commit", "-q", "--allow-empty", "-m", "commit")
+		pr.base, pr.head = pr.head, git(t, dir, "rev-parse", "HEAD")
+	}
+	return pr
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	args = append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeFile(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	path := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", rel, err)
+	}
+}
+
+// prWithWorkflow is a PR that adds a workflow using AWS_ACCESS_KEY_ID.
+func prWithWorkflow(t *testing.T) prRepo {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "changed", "deploy.yml"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	return newPR(t, nil, func(dir string) {
+		writeFile(t, dir, ".github/workflows/deploy.yml", string(raw))
+	})
+}
+
+// result is what one entrypoint run produced.
+type result struct {
+	summary string // the report, from GITHUB_STEP_SUMMARY
+	output  string // stdout and stderr
+	code    int
+}
+
+// runEntrypoint scans the repo into a DB, as the "Scan and ingest" step does,
+// then runs entrypoint.sh in the repo with env overriding the defaults.
+func runEntrypoint(t *testing.T, pr prRepo, env map[string]string) result {
 	t.Helper()
 	tmp := t.TempDir()
-
-	fixture, err := filepath.Abs(filepath.Join("testdata", "blastradius_aws.json"))
-	if err != nil {
-		t.Fatalf("abs fixture: %v", err)
-	}
-	bin := writeFakeKeyspan(t, tmp, fixture)
-
-	diff, err := filepath.Abs(filepath.Join("testdata", "diff_changed_files.txt"))
-	if err != nil {
-		t.Fatalf("abs diff: %v", err)
-	}
-
-	commentFile := filepath.Join(tmp, "comment.md")
-	summaryFile := filepath.Join(tmp, "summary.md")
-	script, err := filepath.Abs("entrypoint.sh")
-	if err != nil {
-		t.Fatalf("abs script: %v", err)
-	}
-
-	base := map[string]string{
-		"KEYSPAN_BIN":               bin,
+	vars := map[string]string{
+		"KEYSPAN_BIN":               keyspanBin,
 		"KEYSPAN_DB":                filepath.Join(tmp, "keyspan.db"),
 		"KEYSPAN_PATH":              ".",
 		"KEYSPAN_MIN_CONFIDENCE":    "0.50",
 		"KEYSPAN_REVEAL_NAMES":      "false",
 		"KEYSPAN_INCLUDE_LOCATIONS": "false",
-		"KEYSPAN_REPORT":            "",
 		"KEYSPAN_IS_PUBLIC":         "false",
-		// Test seam: feed a static changed-files list and capture outputs.
-		"KEYSPAN_DIFF_FILE":   diff,
-		"KEYSPAN_COMMENT_OUT": commentFile,
-		"GITHUB_STEP_SUMMARY": summaryFile,
-		// Test seam: skip the network comment post.
-		"KEYSPAN_SKIP_POST": "1",
+		"KEYSPAN_BASE_SHA":          pr.base,
+		"KEYSPAN_HEAD_SHA":          pr.head,
+		"GITHUB_STEP_SUMMARY":       filepath.Join(tmp, "summary.md"),
 	}
 	for k, v := range env {
-		base[k] = v
+		vars[k] = v
 	}
-
-	cmd := exec.Command("bash", script)
-	cmd.Env = os.Environ()
-	for k, v := range base {
-		cmd.Env = append(cmd.Env, k+"="+v)
+	scan := exec.Command(vars["KEYSPAN_BIN"], "--db", vars["KEYSPAN_DB"], "scan", vars["KEYSPAN_PATH"])
+	scan.Dir = pr.dir
+	if out, err := scan.CombinedOutput(); err != nil {
+		t.Fatalf("scan: %v\n%s", err, out)
 	}
-	out, err := cmd.CombinedOutput()
-	code := 0
+	script, err := filepath.Abs("entrypoint.sh")
 	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			code = ee.ExitCode()
-		} else {
-			t.Fatalf("run entrypoint: %v (output: %s)", err, out)
+		t.Fatalf("abs script: %v", err)
+	}
+	cmd := exec.Command("bash", script)
+	cmd.Dir = pr.dir
+	cmd.Env = cleanEnv(vars)
+	out, err := cmd.CombinedOutput()
+	res := result{output: string(out)}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		res.code = exitErr.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run entrypoint: %v", err)
+	}
+	md, _ := os.ReadFile(vars["GITHUB_STEP_SUMMARY"])
+	res.summary = string(md)
+	return res
+}
+
+// cleanEnv drops inherited GitHub and keyspan variables, so a test run inside
+// GitHub Actions cannot post a comment, then adds vars.
+func cleanEnv(vars map[string]string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GH_") && !strings.HasPrefix(kv, "GITHUB_") && !strings.HasPrefix(kv, "KEYSPAN_") {
+			env = append(env, kv)
 		}
 	}
-
-	md, rerr := os.ReadFile(commentFile)
-	if rerr != nil && code == 0 {
-		t.Fatalf("read comment file: %v (stdout: %s)", rerr, out)
+	for k, v := range vars {
+		env = append(env, k+"="+v)
 	}
-	return string(md), code
+	return env
+}
+
+func mustSucceed(t *testing.T, res result) {
+	t.Helper()
+	if res.code != 0 {
+		t.Fatalf("exit code = %d, want 0; output:\n%s", res.code, res.output)
+	}
 }
 
 func TestEntrypoint72MaskedByDefaultHidesNamesAndLocations(t *testing.T) {
 	// Arrange + Act
-	md, code := runEntrypoint(t, nil)
+	res := runEntrypoint(t, prWithWorkflow(t), nil)
 
-	// Assert: clean exit.
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; markdown:\n%s", code, md)
+	// Assert
+	mustSucceed(t, res)
+	for _, leak := range []string{"AWS_ACCESS_KEY_ID", "deploy.yml"} {
+		if strings.Contains(res.summary, leak) {
+			t.Errorf("masked comment leaked %q:\n%s", leak, res.summary)
+		}
 	}
-
-	// Assert: the known fixture secret NAME (lowercased, as keyspan stores it) is
-	// masked out by default.
-	if strings.Contains(md, "aws_access_key_id") {
-		t.Errorf("masked comment leaked secret name aws_access_key_id:\n%s", md)
-	}
-	// Assert: the known fixture File:Line is omitted by default.
-	if strings.Contains(md, "deploy.yml:42") {
-		t.Errorf("masked comment leaked location deploy.yml:42:\n%s", md)
-	}
-	// Assert: aggregate signal (type + count + band) is still present.
-	for _, want := range []string{"secret", "Consumer", "High", "consumer", "1"} {
-		if !strings.Contains(md, want) {
-			t.Errorf("masked comment missing aggregate token %q:\n%s", want, md)
+	for _, want := range []string{"secret (masked)", "1 consumer(s)", "| gha | High |"} {
+		if !strings.Contains(res.summary, want) {
+			t.Errorf("masked comment missing %q:\n%s", want, res.summary)
 		}
 	}
 }
 
 func TestEntrypoint72RevealNamesShowsNamesWhenOptedIn(t *testing.T) {
-	// Arrange + Act
-	md, code := runEntrypoint(t, map[string]string{"KEYSPAN_REVEAL_NAMES": "true"})
+	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{"KEYSPAN_REVEAL_NAMES": "true"})
 
-	// Assert
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; markdown:\n%s", code, md)
+	mustSucceed(t, res)
+	if !strings.Contains(res.summary, "`AWS_ACCESS_KEY_ID`") {
+		t.Errorf("reveal-names=true should show the secret name:\n%s", res.summary)
 	}
-	if !strings.Contains(md, "aws_access_key_id") {
-		t.Errorf("reveal-names=true should show secret name:\n%s", md)
-	}
-	// Locations still off because include-locations defaulted false.
-	if strings.Contains(md, "deploy.yml:42") {
-		t.Errorf("location leaked while include-locations=false:\n%s", md)
+	if strings.Contains(res.summary, "Location") {
+		t.Errorf("location column shown while include-locations=false:\n%s", res.summary)
 	}
 }
 
 func TestEntrypoint72IncludeLocationsShowsLocationsWhenOptedIn(t *testing.T) {
-	// Arrange + Act
-	md, code := runEntrypoint(t, map[string]string{
+	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{
 		"KEYSPAN_REVEAL_NAMES":      "true",
 		"KEYSPAN_INCLUDE_LOCATIONS": "true",
 	})
 
-	// Assert
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; markdown:\n%s", code, md)
-	}
-	if !strings.Contains(md, "deploy.yml:42") {
-		t.Errorf("include-locations=true should show location:\n%s", md)
+	mustSucceed(t, res)
+	// The scanner records no line for a GHA reference, so only the file shows.
+	if !strings.Contains(res.summary, "| `.github/workflows/deploy.yml` |") {
+		t.Errorf("include-locations=true should show the file:\n%s", res.summary)
 	}
 }
 
 func TestEntrypoint72PublicRepoRequiresExplicitOptIn(t *testing.T) {
-	// Arrange + Act: public repo + reveal-names without acknowledging the risk.
-	md, code := runEntrypoint(t, map[string]string{
+	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{
 		"KEYSPAN_IS_PUBLIC":    "true",
 		"KEYSPAN_REVEAL_NAMES": "true",
 	})
 
-	// Assert: the guard forces back to masked output and warns, but does not fail.
-	if code != 0 {
-		t.Fatalf("public-repo guard should warn, not fail; exit=%d md:\n%s", code, md)
+	mustSucceed(t, res)
+	if strings.Contains(res.summary, "AWS_ACCESS_KEY_ID") {
+		t.Errorf("public repo must mask names even with reveal-names=true:\n%s", res.summary)
 	}
-	if strings.Contains(md, "AWS_ACCESS_KEY_ID") {
-		t.Errorf("public repo must mask names even with reveal-names=true:\n%s", md)
+	if !strings.Contains(res.summary, "public repository") {
+		t.Errorf("expected a public-repo warning in the comment:\n%s", res.summary)
 	}
-	if !strings.Contains(md, "public repository") {
-		t.Errorf("expected a public-repo warning in the comment:\n%s", md)
+}
+
+func TestEntrypointPublicRepoHidesLocations(t *testing.T) {
+	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{
+		"KEYSPAN_IS_PUBLIC":         "true",
+		"KEYSPAN_INCLUDE_LOCATIONS": "true",
+	})
+
+	mustSucceed(t, res)
+	if strings.Contains(res.summary, "Location") || strings.Contains(res.summary, "deploy.yml") {
+		t.Errorf("public repo must hide locations:\n%s", res.summary)
+	}
+	if !strings.Contains(res.summary, "public repository") {
+		t.Errorf("expected a public-repo warning in the comment:\n%s", res.summary)
 	}
 }
 
 func TestEntrypoint72NoTouchedSecretsProducesCleanComment(t *testing.T) {
-	// Arrange: a diff that touches no scanned surface.
-	tmp := t.TempDir()
-	empty := filepath.Join(tmp, "none.txt")
-	if err := os.WriteFile(empty, []byte("README.md\n"), 0o644); err != nil {
-		t.Fatalf("write empty diff: %v", err)
-	}
+	pr := newPR(t, nil, func(dir string) { writeFile(t, dir, "README.md", "hello\n") })
 
-	// Act
-	md, code := runEntrypoint(t, map[string]string{"KEYSPAN_DIFF_FILE": empty})
+	res := runEntrypoint(t, pr, nil)
 
-	// Assert
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; md:\n%s", code, md)
+	mustSucceed(t, res)
+	if !strings.Contains(res.summary, "No secret surfaces touched") {
+		t.Errorf("expected clean no-op comment:\n%s", res.summary)
 	}
-	if !strings.Contains(md, "No secret surfaces touched") {
-		t.Errorf("expected clean no-op comment:\n%s", md)
-	}
-	if strings.Contains(md, "AWS_ACCESS_KEY_ID") {
-		t.Errorf("clean comment must not contain any secret name:\n%s", md)
+}
+
+func TestEntrypointReportsUppercaseSecrets(t *testing.T) {
+	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{"KEYSPAN_REVEAL_NAMES": "true"})
+
+	mustSucceed(t, res)
+	for _, want := range []string{"AWS_ACCESS_KEY_ID", "1 consumer(s)"} {
+		if !strings.Contains(res.summary, want) {
+			t.Errorf("comment missing %q:\n%s", want, res.summary)
+		}
 	}
 }

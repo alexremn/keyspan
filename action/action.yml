@@ -44,8 +44,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        go build -trimpath -o "${{ runner.temp }}/keyspan" ./cmd/keyspan
-        echo "${{ runner.temp }}" >> "$GITHUB_PATH"
+        cd "$GITHUB_ACTION_PATH/.."
+        go build -trimpath -o "$RUNNER_TEMP/keyspan" ./cmd/keyspan
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
     - name: Scan and ingest
       shell: bash
@@ -75,7 +76,8 @@ runs:
         KEYSPAN_IS_PUBLIC: ${{ github.event.repository.private == false }}
         KEYSPAN_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         KEYSPAN_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        GITHUB_TOKEN: ${{ github.token }}
+        KEYSPAN_PR_NUMBER: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
-        bash "${{ github.action_path }}/entrypoint.sh"
+        bash "$GITHUB_ACTION_PATH/entrypoint.sh"
