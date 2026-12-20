@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,9 +56,7 @@ func listSeedDB(t *testing.T, secrets map[string]string, consumers map[string]in
 			edges = append(edges, e)
 		}
 	}
-	if err := st.ReplaceSource(runID, testSource, nodes, edges); err != nil {
-		t.Fatalf("ReplaceSource: %v", err)
-	}
+	seedSource(t, st, runID, nodes, edges)
 	return path
 }
 
@@ -146,5 +145,29 @@ func TestMultiMatchCandidatesCanBeUsed(t *testing.T) {
 	}
 	if _, err := runCLI("--db", db, "blast-radius", ref); err != nil {
 		t.Fatalf("blast-radius %s: %v", ref, err)
+	}
+}
+
+func TestListDoesNotShowTheScannedPath(t *testing.T) {
+	// Arrange: a repo with a workflow and a manifest, scanned by absolute path.
+	resetFlags(t)
+	repo := writeScanFixtureRepo(t)
+	pod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: app\n      envFrom:\n        - secretRef:\n            name: k8s-good\n"
+	if err := os.WriteFile(filepath.Join(repo, "pod.yaml"), []byte(pod), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(t.TempDir(), "keyspan.db")
+	if err := scanInto(t, db, "scan", repo); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+
+	for _, format := range []string{"human", "json"} {
+		// Act
+		out, err := runCLI("--db", db, "--format", format, "list")
+
+		// Assert
+		if err != nil || !strings.Contains(out, "DEPLOY_TOKEN") || strings.Contains(out, repo) {
+			t.Errorf("list --format %s: err = %v, output = %q; want secrets without %q", format, err, out, repo)
+		}
 	}
 }

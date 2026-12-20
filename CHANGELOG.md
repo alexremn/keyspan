@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scanning a folder again removes the rows for files deleted since, and
   ingesting the same report again replaces its findings. Each scanned folder is
   stored under its base name; two different folders with one name are refused
-  (exit 2) unless one is given its own with `scan --name`.
+  (exit 2) unless one is given its own with `scan --name`. A `scan` or `ingest`
+  that fails leaves the database as it was.
 
 ### Fixed
 

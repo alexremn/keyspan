@@ -10,7 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/alexremn/keyspan/internal/correlate"
 	"github.com/alexremn/keyspan/internal/graph"
 	"github.com/alexremn/keyspan/internal/scan"
 	"github.com/alexremn/keyspan/internal/store"
@@ -42,14 +41,23 @@ After scanning, correlation edges are computed and persisted so blast-radius que
 	return cmd
 }
 
+// scanTarget is a root to scan and the store source its rows go to.
+type scanTarget struct {
+	root string
+	src  store.Source
+}
+
 // runScan names every root and checks the names are free, scans every root,
-// then replaces each root's rows in the store under a single run, and finally
-// correlates and persists edges. No graph row is written if a check or a scan
+// then replaces each root's rows and the correlates edges in one transaction
+// under a single run. The graph is unchanged if a check, a scan or the write
 // fails, and a failed check leaves the DB unchanged.
 // Signature is FIXED per CLI architecture.
 func runScan(cmd *cobra.Command, roots []string) error {
-	name, _ := cmd.Flags().GetString("name")
-	srcs, err := scanSources(roots, name)
+	name, err := cmd.Flags().GetString("name")
+	if err != nil {
+		return fmt.Errorf("read --name: %w", err)
+	}
+	targets, err := scanTargets(roots, name)
 	if err != nil {
 		return err
 	}
@@ -58,7 +66,7 @@ func runScan(cmd *cobra.Command, roots []string) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer s.Close()
-	if err := checkLabelsFree(s, srcs); err != nil {
+	if err := checkLabelsFree(s, targets); err != nil {
 		return err
 	}
 	runID, err := s.BeginRun("scan", roots)
@@ -66,26 +74,16 @@ func runScan(cmd *cobra.Command, roots []string) error {
 		return fmt.Errorf("begin run: %w", err)
 	}
 
-	nodes, edges, warnings, err := scanRoots(cmd, roots, srcs, s.Salt())
+	rows, warnings, err := scanRoots(cmd, targets, s.Salt())
 	if err != nil {
 		return err
 	}
-	for i, src := range srcs {
-		if err := s.ReplaceSource(runID, src, nodes[i], edges[i]); err != nil {
-			return fmt.Errorf("store %q: %w", roots[i], err)
-		}
-	}
-
-	g, err := s.LoadGraph()
+	corr, err := s.ReplaceSources(runID, rows, correlateAll)
 	if err != nil {
-		return fmt.Errorf("load graph: %w", err)
-	}
-	corr := correlate.Correlate(g, correlate.Options{AggressiveNames: flagAggressiveNames})
-	if err := s.ReplaceCorrelations(runID, corr); err != nil {
-		return fmt.Errorf("replace correlations: %w", err)
+		return fmt.Errorf("store scan: %w", err)
 	}
 
-	summary := fmt.Sprintf("scanned %d root(s); %d correlates edges", len(roots), len(corr))
+	summary := fmt.Sprintf("scanned %d root(s); %d correlates edges", len(targets), corr)
 	if warnings > 0 {
 		summary += fmt.Sprintf("; %d warning(s)", warnings)
 	}
@@ -93,33 +91,34 @@ func runScan(cmd *cobra.Command, roots []string) error {
 	return nil
 }
 
-// scanRoots scans each root under its source's label and returns, per root,
-// what the scanners emitted, plus the total number of warnings.
-func scanRoots(cmd *cobra.Command, roots []string, srcs []store.Source, salt []byte) ([][]graph.Node, [][]graph.Edge, int, error) {
+// scanRoots scans each target under its source's label and returns the rows
+// for each source, plus the total number of warnings.
+func scanRoots(cmd *cobra.Command, targets []scanTarget, salt []byte) ([]store.SourceRows, int, error) {
 	var warnings int
-	nodes, edges := make([][]graph.Node, len(roots)), make([][]graph.Edge, len(roots))
-	for i, root := range roots {
-		opts := scan.ScanOptions{Salt: salt, FingerprintInline: flagFingerprintInline, Repo: srcs[i].Label}
-		ns, es, n, err := scanRoot(cmd, root, opts)
+	rows := make([]store.SourceRows, len(targets))
+	for i, t := range targets {
+		opts := scan.ScanOptions{Salt: salt, FingerprintInline: flagFingerprintInline, Repo: t.src.Label}
+		nodes, edges, n, err := scanRoot(cmd, t.root, opts)
 		if err != nil {
-			return nil, nil, 0, err
+			return nil, 0, err
 		}
-		nodes[i], edges[i] = ns, es
+		rows[i] = store.SourceRows{Source: t.src, Nodes: nodes, Edges: edges}
 		warnings += n
 	}
-	return nodes, edges, warnings, nil
+	return rows, warnings, nil
 }
 
-// scanSources gives each root its store source: the key is its cleaned absolute
-// path, the label is name, else that path's base name. --name with several
-// roots, or two folders with one label, is a usage error.
-func scanSources(roots []string, name string) ([]store.Source, error) {
+// scanTargets gives each root its store source: the key is its cleaned absolute
+// path, the label is name, else that path's base name. A root whose key repeats
+// an earlier one is dropped. --name with several roots, or two folders with one
+// label, is a usage error.
+func scanTargets(roots []string, name string) ([]scanTarget, error) {
 	if name != "" && len(roots) > 1 {
 		return nil, fmt.Errorf("%w: --name takes a single <path>, got %d", errUsage, len(roots))
 	}
-	srcs := make([]store.Source, len(roots))
+	var targets []scanTarget
 	byLabel := map[string]string{}
-	for i, root := range roots {
+	for _, root := range roots {
 		abs, err := filepath.Abs(root)
 		if err != nil {
 			return nil, fmt.Errorf("resolve %q: %w", root, err)
@@ -128,31 +127,34 @@ func scanSources(roots []string, name string) ([]store.Source, error) {
 		if label == "" {
 			label = filepath.Base(abs)
 		}
-		if prev, ok := byLabel[label]; ok && prev != abs {
-			return nil, labelTakenError(label, prev, abs)
+		if prev, ok := byLabel[label]; ok {
+			if prev != abs {
+				return nil, labelTakenError(label, prev, abs)
+			}
+			continue
 		}
 		byLabel[label] = abs
-		srcs[i] = store.Source{Key: scanKeyPrefix + abs, Label: label}
+		targets = append(targets, scanTarget{root: root, src: store.Source{Key: scanKeyPrefix + abs, Label: label}})
 	}
-	return srcs, nil
+	return targets, nil
 }
 
 // checkLabelsFree fails if the DB already holds a label under another key.
-func checkLabelsFree(s *store.Store, srcs []store.Source) error {
-	for _, src := range srcs {
-		key, err := s.SourceKey(src.Label)
+func checkLabelsFree(s *store.Store, targets []scanTarget) error {
+	for _, t := range targets {
+		key, err := s.SourceKey(t.src.Label)
 		if err != nil {
 			return err
 		}
-		if key != "" && key != src.Key {
-			return labelTakenError(src.Label, strings.TrimPrefix(key, scanKeyPrefix), strings.TrimPrefix(src.Key, scanKeyPrefix))
+		if key != "" && key != t.src.Key {
+			return labelTakenError(t.src.Label, strings.TrimPrefix(key, scanKeyPrefix), strings.TrimPrefix(t.src.Key, scanKeyPrefix))
 		}
 	}
 	return nil
 }
 
 func labelTakenError(label, prev, path string) error {
-	return fmt.Errorf("%w: %q was already scanned from %s; use --name to give %s its own name, or delete the DB file if the folder moved",
+	return fmt.Errorf("%w: %q was already scanned from %q; use --name to give %q its own name, or delete the DB file if the folder moved",
 		errUsage, label, prev, path)
 }
 

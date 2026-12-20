@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -53,6 +55,46 @@ func storeRefEdge(consumer, secret graph.Node) graph.Edge {
 		Confidence: 1.0,
 		Provenance: graph.Provenance{RuleID: "structural", Evidence: []string{"references secrets.AWS_KEY"}},
 	}
+}
+
+func storeReplace(s *Store, runID int64, src Source, nodes []graph.Node, edges []graph.Edge) error {
+	_, err := s.ReplaceSources(runID, []SourceRows{{Source: src, Nodes: nodes, Edges: edges}}, noCorrelations)
+	return err
+}
+
+func noCorrelations(*graph.Graph) []graph.Edge { return nil }
+
+// storeLinkSecrets stands in for the correlator: it links every pair of secret
+// nodes in the graph it is given.
+func storeLinkSecrets(g *graph.Graph) []graph.Edge {
+	var ids []string
+	for _, n := range g.Nodes() {
+		if n.Type == graph.NodeSecret {
+			ids = append(ids, n.ID)
+		}
+	}
+	sort.Strings(ids)
+	var out []graph.Edge
+	for i := range ids {
+		for _, dst := range ids[i+1:] {
+			out = append(out, graph.Edge{
+				ID: graph.EdgeID(ids[i], dst, graph.EdgeCorrelates), Src: ids[i], Dst: dst,
+				Type: graph.EdgeCorrelates, Direction: graph.Undirected, Confidence: 0.55,
+				Provenance: graph.Provenance{RuleID: "test"},
+			})
+		}
+	}
+	return out
+}
+
+// storeSnapshot returns the loaded graph's nodes and edges, sorted by ID.
+func storeSnapshot(t *testing.T, s *Store) ([]graph.Node, []graph.Edge) {
+	t.Helper()
+	g := storeLoad(t, s)
+	nodes, edges := g.Nodes(), g.Edges()
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
+	sort.Slice(edges, func(i, j int) bool { return edges[i].ID < edges[j].ID })
+	return nodes, edges
 }
 
 // storeOpenRun opens a fresh store and begins a run.
@@ -218,8 +260,8 @@ func TestStoreRoundTripNodesAndEdges(t *testing.T) {
 	secret := storeSecretNode("aws_key", "fp123")
 	consumer := storeConsumerNode("gha:ci.yml#build.deploy")
 	edge := storeRefEdge(consumer, secret)
-	if err := s.ReplaceSource(runID, srcA, []graph.Node{secret, consumer}, []graph.Edge{edge}); err != nil {
-		t.Fatalf("ReplaceSource: %v", err)
+	if err := storeReplace(s, runID, srcA, []graph.Node{secret, consumer}, []graph.Edge{edge}); err != nil {
+		t.Fatalf("write: %v", err)
 	}
 
 	g, err := s.LoadGraph()
@@ -251,45 +293,31 @@ func TestStoreOrphanEdgeRejectedByFK(t *testing.T) {
 	// enforcement, and the whole call must write nothing.
 	kept := storeSecretNode("kept", "")
 	orphan := storeRefEdge(storeConsumerNode("ghost"), storeSecretNode("ghost", ""))
-	if err := s.ReplaceSource(runID, srcA, []graph.Node{kept}, []graph.Edge{orphan}); err == nil {
+	if err := storeReplace(s, runID, srcA, []graph.Node{kept}, []graph.Edge{orphan}); err == nil {
 		t.Fatal("expected FK violation for orphan edge, got nil")
 	}
 	if g := storeLoad(t, s); len(g.Nodes()) != 0 {
-		t.Errorf("nodes = %d after a failed ReplaceSource, want 0", len(g.Nodes()))
+		t.Errorf("nodes = %d after a failed write, want 0", len(g.Nodes()))
 	}
 }
 
-func TestStoreReplaceCorrelations(t *testing.T) {
-	path := storeTempDB(t)
-	s, _ := Open(path)
-	defer s.Close()
-	runID, _ := s.BeginRun("scan", []string{"x"})
-
-	a := storeSecretNode("a", "")
-	b := storeSecretNode("b", "")
-	if err := s.ReplaceSource(runID, srcA, []graph.Node{a, b}, nil); err != nil {
-		t.Fatalf("ReplaceSource: %v", err)
+func TestReplaceSourcesWithNoRowsReplacesCorrelations(t *testing.T) {
+	// Arrange: two secrets, linked once.
+	s, runID := storeOpenRun(t)
+	if _, err := s.ReplaceSources(runID, []SourceRows{{Source: srcA, Nodes: []graph.Node{
+		storeSecretNode("a", ""), storeSecretNode("b", ""),
+	}}}, storeLinkSecrets); err != nil {
+		t.Fatalf("ReplaceSources: %v", err)
 	}
 
-	corr := graph.Edge{
-		ID:         graph.EdgeID(a.ID, b.ID, graph.EdgeCorrelates),
-		Src:        a.ID,
-		Dst:        b.ID,
-		Type:       graph.EdgeCorrelates,
-		Direction:  graph.Undirected,
-		Confidence: 0.55,
-		Provenance: graph.Provenance{RuleID: "name-match"},
-	}
-	if err := s.ReplaceCorrelations(runID, []graph.Edge{corr}); err != nil {
-		t.Fatalf("ReplaceCorrelations: %v", err)
-	}
+	// Act: replace only the correlations, with none.
+	n, err := s.ReplaceSources(runID, nil, noCorrelations)
 
-	// Replacing with an empty set must delete prior correlates only.
-	if err := s.ReplaceCorrelations(runID, nil); err != nil {
-		t.Fatalf("ReplaceCorrelations empty: %v", err)
+	// Assert
+	if err != nil || n != 0 {
+		t.Fatalf("ReplaceSources = %d, %v; want 0, nil", n, err)
 	}
-	g, _ := s.LoadGraph()
-	for _, e := range g.Edges() {
+	for _, e := range storeLoad(t, s).Edges() {
 		if e.Type == graph.EdgeCorrelates {
 			t.Error("correlates edge should have been replaced/removed")
 		}
@@ -321,23 +349,23 @@ func TestStoreUserVersionMismatchErrors(t *testing.T) {
 	}
 }
 
-func TestReplaceSourceRemovesOldRows(t *testing.T) {
+func TestReplaceSourcesRemovesOldRows(t *testing.T) {
 	// Arrange: source A holds two secrets and a consumer; source B holds one secret.
 	s, runID := storeOpenRun(t)
 	kept, dropped := storeSecretNode("kept", ""), storeSecretNode("dropped", "")
 	consumer := storeConsumerNode("gha:ci.yml#build.deploy")
 	first := []graph.Node{kept, dropped, consumer}
-	if err := s.ReplaceSource(runID, srcA, first, []graph.Edge{storeRefEdge(consumer, dropped)}); err != nil {
-		t.Fatalf("ReplaceSource A: %v", err)
+	if err := storeReplace(s, runID, srcA, first, []graph.Edge{storeRefEdge(consumer, dropped)}); err != nil {
+		t.Fatalf("write A: %v", err)
 	}
 	other := storeSecretNode("other", "")
-	if err := s.ReplaceSource(runID, srcB, []graph.Node{other}, nil); err != nil {
-		t.Fatalf("ReplaceSource B: %v", err)
+	if err := storeReplace(s, runID, srcB, []graph.Node{other}, nil); err != nil {
+		t.Fatalf("write B: %v", err)
 	}
 
 	// Act: replace A with only the kept secret.
-	if err := s.ReplaceSource(runID, srcA, []graph.Node{kept}, nil); err != nil {
-		t.Fatalf("ReplaceSource A again: %v", err)
+	if err := storeReplace(s, runID, srcA, []graph.Node{kept}, nil); err != nil {
+		t.Fatalf("write A again: %v", err)
 	}
 
 	// Assert
@@ -357,7 +385,7 @@ func TestReplaceSourceRemovesOldRows(t *testing.T) {
 	}
 }
 
-func TestReplaceSourceKeepsFingerprint(t *testing.T) {
+func TestReplaceSourcesKeepsFingerprint(t *testing.T) {
 	withFP := storeSecretNode("dup", "fp123")
 	withoutFP := storeSecretNode("dup", "")
 	withoutFP.Name = "dup-second"
@@ -371,8 +399,8 @@ func TestReplaceSourceKeepsFingerprint(t *testing.T) {
 			s, runID := storeOpenRun(t)
 
 			// Act
-			if err := s.ReplaceSource(runID, srcA, nodes, nil); err != nil {
-				t.Fatalf("ReplaceSource: %v", err)
+			if err := storeReplace(s, runID, srcA, nodes, nil); err != nil {
+				t.Fatalf("write: %v", err)
 			}
 
 			// Assert: the first copy's name and attributes, and the fingerprint.
@@ -391,17 +419,17 @@ func TestReplaceSourceKeepsFingerprint(t *testing.T) {
 	}
 }
 
-func TestReplaceSourceRejectsDuplicateLabel(t *testing.T) {
+func TestReplaceSourcesRejectsDuplicateLabel(t *testing.T) {
 	// Arrange
 	s, runID := storeOpenRun(t)
 	stored := storeSecretNode("stored", "")
-	if err := s.ReplaceSource(runID, srcA, []graph.Node{stored}, nil); err != nil {
-		t.Fatalf("ReplaceSource A: %v", err)
+	if err := storeReplace(s, runID, srcA, []graph.Node{stored}, nil); err != nil {
+		t.Fatalf("write A: %v", err)
 	}
 	sameLabel := Source{Key: "scan:/x/b/api", Label: srcA.Label}
 
 	// Act
-	err := s.ReplaceSource(runID, sameLabel, []graph.Node{storeSecretNode("new", "")}, nil)
+	err := storeReplace(s, runID, sameLabel, []graph.Node{storeSecretNode("new", "")}, nil)
 
 	// Assert
 	if !errors.Is(err, ErrLabelTaken) {
@@ -434,5 +462,117 @@ func TestStoreRejectsVersionOneDatabase(t *testing.T) {
 	// Assert
 	if err == nil || !strings.Contains(err.Error(), "delete the DB file") {
 		t.Fatalf("err = %v, want it to say to delete the DB file", err)
+	}
+}
+
+func TestReplaceSourcesDropsCorrelationsToRemovedRows(t *testing.T) {
+	// Arrange: two secrets in one source, linked.
+	s, runID := storeOpenRun(t)
+	kept, removed := storeSecretNode("kept", ""), storeSecretNode("removed", "")
+	if _, err := s.ReplaceSources(runID, []SourceRows{{Source: srcA, Nodes: []graph.Node{kept, removed}}}, storeLinkSecrets); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// Act: the source no longer holds the second secret.
+	if _, err := s.ReplaceSources(runID, []SourceRows{{Source: srcA, Nodes: []graph.Node{kept}}}, storeLinkSecrets); err != nil {
+		t.Fatalf("ReplaceSources: %v", err)
+	}
+
+	// Assert
+	for _, e := range storeLoad(t, s).Edges() {
+		if e.Src == removed.ID || e.Dst == removed.ID {
+			t.Errorf("edge %s still links the removed node", e.ID)
+		}
+	}
+}
+
+func TestLoadGraphFirstSourceWins(t *testing.T) {
+	// Arrange: both sources hold the same node and edge IDs; srcA's key sorts
+	// first but is written last.
+	s, runID := storeOpenRun(t)
+	write := func(src Source, tag string) {
+		secret := storeSecretNode("dup", "")
+		secret.Name = "from-" + tag
+		consumer := storeConsumerNode("gha:ci.yml#build.deploy")
+		edge := storeRefEdge(consumer, secret)
+		edge.Provenance.RuleID = tag
+		if err := storeReplace(s, runID, src, []graph.Node{secret, consumer}, []graph.Edge{edge}); err != nil {
+			t.Fatalf("write %s: %v", tag, err)
+		}
+	}
+	write(srcB, "b")
+	write(srcA, "a")
+
+	// Act
+	g := storeLoad(t, s)
+
+	// Assert
+	secret, _ := g.Node(storeSecretNode("dup", "").ID)
+	if secret.Name != "from-a" {
+		t.Errorf("node name = %q, want from-a", secret.Name)
+	}
+	if edges := g.Edges(); len(edges) != 1 || edges[0].Provenance.RuleID != "a" {
+		t.Errorf("edges = %+v, want the one edge from source a", edges)
+	}
+}
+
+func TestLoadGraphFillsFingerprintFromLaterSource(t *testing.T) {
+	// srcA's key sorts first; only srcB's copy has a fingerprint.
+	first := storeSecretNode("dup", "")
+	later := storeSecretNode("dup", "fp123")
+	later.Name = "dup-later"
+	rowsA := SourceRows{Source: srcA, Nodes: []graph.Node{first}}
+	rowsB := SourceRows{Source: srcB, Nodes: []graph.Node{later}}
+	for name, rows := range map[string][]SourceRows{
+		"first-sorting written first": {rowsA, rowsB},
+		"first-sorting written last":  {rowsB, rowsA},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			s, runID := storeOpenRun(t)
+			if _, err := s.ReplaceSources(runID, rows, noCorrelations); err != nil {
+				t.Fatalf("ReplaceSources: %v", err)
+			}
+
+			// Act
+			got, _ := storeLoad(t, s).Node(first.ID)
+
+			// Assert
+			if got.Fingerprint != "fp123" || got.Name != first.Name {
+				t.Errorf("node = %+v, want name %q with fingerprint fp123", got, first.Name)
+			}
+		})
+	}
+}
+
+func TestReplaceSourcesFailureLeavesDBUnchanged(t *testing.T) {
+	// Arrange: one source with two linked secrets.
+	s, runID := storeOpenRun(t)
+	a, b := storeSecretNode("a", ""), storeSecretNode("b", "")
+	if _, err := s.ReplaceSources(runID, []SourceRows{{Source: srcA, Nodes: []graph.Node{a, b}}}, storeLinkSecrets); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	nodesBefore, edgesBefore := storeSnapshot(t, s)
+
+	// Act: the first source drops b; the second has an edge to a node it lacks.
+	orphan := storeRefEdge(storeConsumerNode("ghost"), storeSecretNode("ghost", ""))
+	_, err := s.ReplaceSources(runID, []SourceRows{
+		{Source: srcA, Nodes: []graph.Node{a}},
+		{Source: srcB, Nodes: []graph.Node{storeSecretNode("web", "")}, Edges: []graph.Edge{orphan}},
+	}, storeLinkSecrets)
+
+	// Assert
+	if err == nil {
+		t.Fatal("ReplaceSources succeeded, want the orphan edge rejected")
+	}
+	nodesAfter, edgesAfter := storeSnapshot(t, s)
+	if !reflect.DeepEqual(nodesAfter, nodesBefore) || !reflect.DeepEqual(edgesAfter, edgesBefore) {
+		t.Errorf("graph changed:\nbefore %+v %+v\nafter  %+v %+v", nodesBefore, edgesBefore, nodesAfter, edgesAfter)
+	}
+	if len(edgesAfter) != 1 || edgesAfter[0].Type != graph.EdgeCorrelates {
+		t.Errorf("edges = %+v, want the one correlation kept", edgesAfter)
+	}
+	if key, _ := s.SourceKey(srcB.Label); key != "" {
+		t.Errorf("source %q recorded after a failed write", srcB.Label)
 	}
 }
