@@ -26,6 +26,10 @@ got_html="$work/blast-radius.html"
 "$bin" --db "$db" --format html  blast-radius name:DATABASE_PASSWORD > "$got_html"
 
 fail=0
+if ! grep -qF 'linked by' "$got_txt"; then
+  echo "examples/outputs/blast-radius.txt: no 'linked by' line explains a correlated consumer" >&2
+  fail=1
+fi
 for pair in "examples/outputs/blast-radius.txt:$got_txt" \
             "examples/outputs/blast-radius.json:$got_json" \
             "examples/outputs/blast-radius.html:$got_html"; do

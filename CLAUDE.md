@@ -36,18 +36,19 @@ Pushing a `v*` tag publishes a release: GoReleaser, cosign, SBOMs, provenance an
 `scan/ingest → normalize → correlate → store (SQLite) → graph query → render`. `docs/ARCHITECTURE.md` has the domain model, rule confidences and bands. What spans several files:
 
 - **`internal/graph` is the shared vocabulary.** Scanners, rules, store and renderers exchange only `graph.Node`, `graph.Edge` and `graph.QueryResult`. Scanners never touch the store; `cmd/keyspan` does the wiring.
-- **Correlation happens at write time.** `scan`, `ingest` and `recorrelate` each reload the whole graph, run `correlate.Correlate`, and replace every `correlates` edge. `blast-radius` and `export` only read. `--aggressive-names` is therefore a write-time flag that isn't persisted: the next `scan` or `ingest` without it recomputes without it.
-- **IDs are hashes of a canonical key** (`graph.NodeID`, `graph.EdgeID`), and writes are upserts. Changing a key format orphans rows in existing DBs. The GHA and k8s scanners key a Secret by its `normalize.IdentityName` alone, so the same name on both surfaces is one node; ExternalSecret backend keys use `store:<key>`.
-- **Two levels of name normalization.** `IdentityName` (lowercase and trim) decides node identity. `NameGrade` (also strips separators) is only for the fuzzy `name-match` rule. Don't use `NameGrade` for IDs.
-- **Nothing is pruned.** Only `correlates` edges are ever deleted, so nodes and edges for removed files stay until the DB is recreated.
-- **Rule order matters.** `correlate.Rules` goes from highest confidence to lowest, because the first rule to emit an `EdgeID` wins.
-- **CODEOWNERS is parsed but not shown.** The GHA scanner stores path → owner edges, but nothing links them to consumers. Blast-radius shows only Kubernetes namespace owners until v1.1.
+- **Correlation happens at write time.** `scan`, `ingest` and `recorrelate` each reload the whole graph, run `correlate.Correlate`, and replace every `correlates` edge, in the same transaction as their writes. `blast-radius` and `export` only read. `--aggressive-names` is therefore a write-time flag that isn't persisted: the next `scan` or `ingest` without it recomputes without it.
+- **IDs are hashes of a scoped canonical key** (`graph.NodeID`, `graph.EdgeID`): `gha:<repo>/<name>`, `k8s:<repo>/<ns>/<name>`, `store:<repo>/<store scope>/<key>`, and consumers likewise; the full table is in `docs/ARCHITECTURE.md`. `<repo>` is the scanned folder's label (its base name or `--name`), so the same name in two repos, namespaces or stores, or on GHA and k8s, is two nodes that `name-match` links at 0.55. Changing a key format changes every ID; it needs a `schemaVersion` bump.
+- **Two levels of name normalization.** `IdentityName` (lowercase and trim) is the name part of a key. `NameGrade` (also strips separators) is only for the fuzzy `name-match` rule. Don't use `NameGrade` for IDs.
+- **Each command replaces its sources.** Every row belongs to a source (`scan:<abs path>` or `ingest:<tool>:<abs path>`). `scan` and `ingest` replace all rows of their sources and recompute the correlations in one transaction, so the nodes of a removed file go away on the next scan of its folder, and a failed command writes nothing.
+- **Rule order matters.** `correlate.Rules` goes from highest confidence to lowest, because the first rule to emit an `EdgeID` wins. `fingerprint-match` and `name-match` link a group as a star (each member to the lowest ID), so a path between two members runs through the hub.
+- **`ConsumerHit.Chain` is the whole path:** the `correlates` edges from the start secret in order, then the structural edge last (`chain[-1]` in JSON).
+- **CODEOWNERS is parsed but not shown.** The GHA scanner stores path → owner edges, but nothing links them to consumers. Blast-radius shows only Kubernetes namespace owners.
 
 Extension points: a new surface is a `Scanner` added to `scan.Scanners`; a new report format is an `Ingester` plus a case in `cmd/keyspan/ingest.go`; a new output format is a `Renderer` plus a case in `render.New`.
 
 Exit codes are a contract: `0` ok, `1` runtime error, `2` usage or multiple matches, `3` no match. Wrap `errUsage`, `errMultiMatch` or `errNoMatch` with `%w` and `exitCodeFor` maps them.
 
-`action/` is a composite GitHub Action. `entrypoint.sh` parses the CLI's JSON output with `jq`, so a change to the JSON renderer's schema can break it. It finds secret names in the PR diff with its own `grep`s, separate from the Go scanners.
+`action/` is a composite GitHub Action. `entrypoint.sh` scans the changed YAML files into a temp DB with the same `--name "$GITHUB_REPOSITORY"` as the full scan, takes their IDs from `list --format json`, queries each by `id:<id>` against the full DB, and reads locations from `.chain[-1]`. So it depends on the `id` in `list` JSON, the blast-radius JSON shape, and both DBs giving equal IDs.
 
 ## Rules specific to this repo
 

@@ -32,8 +32,10 @@ artifacts it **writes** are sensitive and must be handled as confidential:
   `.gitignore` excludes `*.db`.
 - **Report files** (`--out`, exported HTML/JSON/DOT) can enumerate the same
   topology. Treat them as you would an inventory of your secrets.
-- Locations (`File:Line`) are **omitted by default** in JSON/DOT/HTML output;
-  enabling `--include-locations` makes reports more sensitive.
+- Locations (`File:Line`) are **omitted by default** in JSON/DOT/HTML output,
+  and a finding's file and line in every format, human included; enabling
+  `--include-locations` makes reports more sensitive. Workflow paths stay in
+  consumer names, since they identify the consumer.
 - On public repositories, the GitHub Action always hides secret names and
   locations, whatever its inputs say, because a blast-radius comment can leak
   infra topology.
@@ -55,3 +57,22 @@ values a detector already flagged as a secret (generally high-entropy), the DB
 is `0600` and gitignore-guided, and inline manifest values are not fingerprinted
 unless you pass `--fingerprint-inline`. Fingerprints exist to **correlate**, not
 to be a vault. Treat `keyspan.db` as confidential.
+
+## Names Taken from Finding Reports
+
+A gitleaks finding's secret is named after the identifier its value is assigned
+to in the finding's `Match` (`DATABASE_PASSWORD=...`), so the finding can link to
+the workflows and manifests that use that name. That name is stored and shown,
+so keyspan accepts it only when it is shaped like a name: 2 to 6 short words,
+few digits, ending in a credential word (`password`, `token`, `key`, …), and
+more than the kind of credential (`api_key` and `password` are rejected). Text that could itself be a credential
+(an access key ID, a token, a URL with a password) is rejected, and trufflehog
+findings are never named, because their reports carry no text around the value.
+
+Known limits: a passphrase that looks like such a name and ends in a credential
+word (`correct-horse-battery-pass`) is stored as a name if it sits directly
+before another detected secret, as in `<passphrase>: <secret>`. And keyspan
+treats the start of `Match` as a boundary, so if gitleaks cut a credential at
+`+`, `/`, `!` or a non-ASCII character and the rest has no digit, that rest can
+be stored as a name. Both need a credential right before another detected
+secret in one `Match`.
