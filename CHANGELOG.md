@@ -42,6 +42,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Findings now lead to the secrets they name. A gitleaks finding's secret
+  takes the name the value is assigned to in its match (`DATABASE_PASSWORD=...`,
+  `"stripeSecretKey": "..."`), so it reaches the workflows and manifests that use
+  that name through `name-match` at 0.55. Names that could be a credential, or
+  that say only what kind of credential it is (`api_key`, `password`), are not
+  used. `blast-radius finding:<id>` now starts from the secret the finding was
+  detected as instead of the finding itself, and `name:` and bare refs prefer a
+  scanned secret over a finding's secret of the same name.
+- Redacted findings (`REDACTED`, or a value cut short with `...`) are no longer
+  merged into one secret; each keeps its own, as do two findings on one line.
+  Findings named after their rule, and every trufflehog finding, no longer link
+  by name at all, neither to each other nor to scanned secrets; they still link
+  by value. The `DATABASE_PASSWORD` finding in `examples/reports/gitleaks.json`
+  is now redacted, and the sample output lists it as a consumer.
+- `fingerprint-match` and `name-match` link each group of secrets to its member
+  with the lowest id instead of linking every pair, so 1,000 findings of one
+  value make 999 edges instead of 499,500. Every pair still joins at the
+  rule's confidence.
 - `scan` now also finds GitHub Actions secrets named in `env` blocks,
   container credentials, the `secrets:` of a reusable workflow call, and compound
   expressions such as `${{ secrets.A || secrets.B }}`. A secret used at job or

@@ -11,7 +11,6 @@ import (
 	"os"
 
 	"github.com/alexremn/keyspan/internal/graph"
-	"github.com/alexremn/keyspan/internal/normalize"
 )
 
 // truffleResult is the subset of a trufflehog JSON-lines result keyspan reads.
@@ -72,7 +71,7 @@ func (t *truffleIngester) Ingest(_ context.Context, reportPath string) ([]graph.
 				reportPath, idx)
 			continue
 		}
-		fNode, sNode, edge := t.recordToGraph(rec)
+		fNode, sNode, edge := t.recordToGraph(rec, idx)
 		nodes = append(nodes, fNode, sNode)
 		edges = append(edges, edge)
 	}
@@ -82,9 +81,11 @@ func (t *truffleIngester) Ingest(_ context.Context, reportPath string) ([]graph.
 	return nodes, edges, nil
 }
 
-func (t *truffleIngester) recordToGraph(rec truffleResult) (graph.Node, graph.Node, graph.Edge) {
+// recordToGraph maps the result at line idx of the report. trufflehog gives no
+// column, so idx tells apart two results of one detector on one line.
+func (t *truffleIngester) recordToGraph(rec truffleResult, idx int) (graph.Node, graph.Node, graph.Edge) {
 	fs := rec.SourceMetadata.Data.Filesystem
-	locID := fmt.Sprintf("%s:%d:%s", fs.File, fs.Line, rec.DetectorName)
+	locID := fmt.Sprintf("%s:%d:%s:%d", fs.File, fs.Line, rec.DetectorName, idx)
 	findingID := graph.NodeID(graph.NodeFinding, "trufflehog:"+locID)
 	finding := graph.Node{
 		ID:   findingID,
@@ -102,20 +103,9 @@ func (t *truffleIngester) recordToGraph(rec truffleResult) (graph.Node, graph.No
 	if raw == "" {
 		raw = rec.RawV2
 	}
-	secretKey := "fp:trufflehog:" + locID
-	var fingerprint string
-	if raw != "" {
-		fingerprint = normalize.Fingerprint(t.salt, raw)
-		secretKey = "fp:" + fingerprint
-	}
-	secretID := graph.NodeID(graph.NodeSecret, secretKey)
-	secret := graph.Node{
-		ID:          secretID,
-		Type:        graph.NodeSecret,
-		Name:        rec.DetectorName,
-		Fingerprint: fingerprint,
-		Attrs:       map[string]string{"source": "trufflehog"},
-	}
+	// trufflehog reports no text around the value, so the secret is rule-named.
+	secret := findingSecret(t.salt, "trufflehog", locID, raw, "", rec.DetectorName)
+	secretID := secret.ID
 
 	edge := graph.Edge{
 		ID:         graph.EdgeID(findingID, secretID, graph.EdgeDetectedAs),

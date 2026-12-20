@@ -94,9 +94,78 @@ func TestGraphResolveRefByNameFpFinding(t *testing.T) {
 		t.Fatalf("fp ref: id=%q err=%v", id, err)
 	}
 
+	g.AddEdge(brStructural(f, s, EdgeDetectedAs))
 	id, _, err = g.ResolveRef("finding:" + f.ID)
-	if err != nil || id != f.ID {
+	if err != nil || id != s.ID {
 		t.Fatalf("finding ref: id=%q err=%v", id, err)
+	}
+}
+
+func TestResolveFindingRef(t *testing.T) {
+	// Arrange: a finding detected as a secret that a workflow uses by name.
+	g := New()
+	f := Node{ID: NodeID(NodeFinding, "gitleaks:loc1"), Type: NodeFinding, Name: "generic-api-key", Attrs: map[string]string{}}
+	detected := brSecret("finding:gitleaks:loc1", "")
+	used := brSecret("gha:shop/DATABASE_PASSWORD", "")
+	wf := brConsumer("gha:ci")
+	g.AddNode(f)
+	g.AddNode(detected)
+	g.AddNode(used)
+	g.AddNode(wf)
+	g.AddEdge(brStructural(f, detected, EdgeDetectedAs))
+	g.AddEdge(brStructural(wf, used, EdgeReferences))
+	g.AddEdge(brCorrelate(detected, used, 0.55))
+
+	// Act
+	id, _, err := g.ResolveRef("finding:" + f.ID)
+
+	// Assert: the query starts from the detected secret and reaches the workflow.
+	if err != nil || id != detected.ID {
+		t.Fatalf("finding ref: id=%q err=%v, want %q", id, err, detected.ID)
+	}
+	if c, ok := brConsumerIDs(g.BlastRadius(id, 0.5))[wf.ID]; !ok || c.Confidence != 0.55 {
+		t.Errorf("workflow consumer = %+v (found %v), want confidence 0.55", c, ok)
+	}
+	if _, _, err := g.ResolveRef("finding:" + detected.ID); err == nil {
+		t.Error("finding ref to a secret id: expected error")
+	}
+}
+
+func TestNameRefPrefersUsedSecretOverFinding(t *testing.T) {
+	// Arrange: a workflow secret DATABASE_PASSWORD, and findings named
+	// DATABASE_PASSWORD and database_password.
+	g := New()
+	for id, name := range map[string]string{"id-finding": "DATABASE_PASSWORD", "id-finding-lower": "database_password"} {
+		g.AddNode(Node{ID: id, Type: NodeSecret, Name: name, Attrs: map[string]string{"name_source": "match"}})
+	}
+	used := Node{ID: "id-used", Type: NodeSecret, Name: "DATABASE_PASSWORD", Attrs: map[string]string{"surface": "gha"}}
+	g.AddNode(used)
+
+	refs := []string{"name:DATABASE_PASSWORD", "name:database_password", "DATABASE_PASSWORD", "database_password"}
+	for _, ref := range refs {
+		// Act
+		id, cands, err := g.ResolveRef(ref)
+
+		// Assert
+		if err != nil || id != used.ID || len(cands) != 0 {
+			t.Errorf("%s: id=%q cands=%d err=%v, want %q", ref, id, len(cands), err, used.ID)
+		}
+	}
+}
+
+func TestNameRefResolvesFindingSecretWhenOnlyFindingsMatch(t *testing.T) {
+	// Arrange: two findings name DATABASE_PASSWORD and no scanned secret does.
+	g := New()
+	for _, id := range []string{"id-a", "id-b"} {
+		g.AddNode(Node{ID: id, Type: NodeSecret, Name: "DATABASE_PASSWORD", Attrs: map[string]string{"name_source": "match"}})
+	}
+
+	// Act
+	_, cands, err := g.ResolveRef("name:DATABASE_PASSWORD")
+
+	// Assert: ambiguity is judged among the findings.
+	if err == nil || len(cands) != 2 {
+		t.Fatalf("cands=%d err=%v, want 2 candidates", len(cands), err)
 	}
 }
 

@@ -21,8 +21,9 @@ var consumerEdgeTypes = map[EdgeType]bool{
 	EdgeDetectedAs: true,
 }
 
-// ResolveRef maps a ref to a node id. Grammar: name:<n> | fp:<h> | finding:<id> |
-// id:<id> (secret nodes only) | bare (tried as name then fp). Returns candidates when a name is ambiguous.
+// ResolveRef maps a ref to a secret node id. Grammar: name:<n> | fp:<h> |
+// finding:<id> (the secret the finding was detected as) | id:<id> | bare (tried
+// as name then fp). Returns candidates when a name is ambiguous.
 func (g *Graph) ResolveRef(ref string) (string, []Node, error) {
 	switch {
 	case strings.HasPrefix(ref, "name:"):
@@ -36,11 +37,7 @@ func (g *Graph) ResolveRef(ref string) (string, []Node, error) {
 		}
 		return "", nil, fmt.Errorf("no secret node with id %q", id)
 	case strings.HasPrefix(ref, "finding:"):
-		id := strings.TrimPrefix(ref, "finding:")
-		if n, ok := g.nodes[id]; ok && n.Type == NodeFinding {
-			return id, nil, nil
-		}
-		return "", nil, fmt.Errorf("no finding node with id %q", id)
+		return g.resolveFinding(strings.TrimPrefix(ref, "finding:"))
 	default:
 		id, cands, err := g.resolveByName(ref)
 		if err == nil {
@@ -53,27 +50,50 @@ func (g *Graph) ResolveRef(ref string) (string, []Node, error) {
 	}
 }
 
-// resolveByName prefers exact name matches; only without one does it compare
-// normalize.IdentityName, so name:token still finds TOKEN.
+// resolveByName picks the first non-empty set of: scanned secrets with the
+// exact name, scanned secrets equal under normalize.IdentityName, then the same
+// two over all secrets. A name usually means the secret that is used, so a
+// finding's secret (name_source set) never wins over a scanned one.
 func (g *Graph) resolveByName(name string) (string, []Node, error) {
-	var exact, folded []Node
+	var scannedExact, scannedFolded, exact, folded []Node
 	identity := normalize.IdentityName(name)
 	for _, n := range g.nodes {
-		if n.Type != NodeSecret {
+		if n.Type != NodeSecret || normalize.IdentityName(n.Name) != identity {
 			continue
 		}
-		if n.Name == name {
-			exact = append(exact, n)
+		scanned := n.Attrs["name_source"] == ""
+		folded = append(folded, n)
+		if scanned {
+			scannedFolded = append(scannedFolded, n)
 		}
-		if normalize.IdentityName(n.Name) == identity {
-			folded = append(folded, n)
+		if n.Name != name {
+			continue
+		}
+		exact = append(exact, n)
+		if scanned {
+			scannedExact = append(scannedExact, n)
 		}
 	}
-	matches := exact
-	if len(matches) == 0 {
-		matches = folded
+	what := fmt.Sprintf("name %q", name)
+	for _, set := range [][]Node{scannedExact, scannedFolded, exact} {
+		if len(set) > 0 {
+			return pickOne(set, what)
+		}
 	}
-	return pickOne(matches, fmt.Sprintf("name %q", name))
+	return pickOne(folded, what)
+}
+
+// resolveFinding returns the secret the finding id was detected as.
+func (g *Graph) resolveFinding(id string) (string, []Node, error) {
+	if n, ok := g.nodes[id]; !ok || n.Type != NodeFinding {
+		return "", nil, fmt.Errorf("no finding node with id %q", id)
+	}
+	for _, e := range g.OutEdges(id) {
+		if e.Type == EdgeDetectedAs {
+			return e.Dst, nil, nil
+		}
+	}
+	return "", nil, fmt.Errorf("finding %q has no detected secret", id)
 }
 
 func (g *Graph) resolveByFingerprint(fp string) (string, []Node, error) {

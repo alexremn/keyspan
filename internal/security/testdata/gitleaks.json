@@ -7,5 +7,23 @@
     "Fingerprint": "0a1b2c3d4e5f60718293a4b5c6d7e8f900112233:config/app.env:aws-access-token:3",
     "Secret": "AKIAIOSFODNN7EXAMPLE",
     "Match": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE"
+  },
+  {
+    "RuleID": "aws-secret-key",
+    "File": "config/creds.txt",
+    "StartLine": 1,
+    "Commit": "0a1b2c3d4e5f60718293a4b5c6d7e8f900112233",
+    "Fingerprint": "0a1b2c3d4e5f60718293a4b5c6d7e8f900112233:config/creds.txt:aws-secret-key:1",
+    "Secret": "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY",
+    "Match": "AKIAI44QH8DHBEXAMPLE:je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"
+  },
+  {
+    "RuleID": "aws-secret-key",
+    "File": "config/creds.txt",
+    "StartLine": 2,
+    "Commit": "0a1b2c3d4e5f60718293a4b5c6d7e8f900112233",
+    "Fingerprint": "0a1b2c3d4e5f60718293a4b5c6d7e8f900112233:config/creds.txt:aws-secret-key:2",
+    "Secret": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "Match": "AKIAEXAMPLEZZZ2Z3KEY:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
   }
 ]
