@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `scan` now also finds GitHub Actions secrets named in `env` blocks,
+  container credentials, the `secrets:` of a reusable workflow call, and compound
+  expressions such as `${{ secrets.A || secrets.B }}`. A secret used at job or
+  workflow level is listed under a consumer for that job or workflow file. `scan`
+  warns when the names are not visible: `toJSON(secrets)`, a computed lookup, or
+  `secrets: inherit` to another repository's workflow.
+- A step that overrides an inherited `env` key with a value that is not a secret
+  is no longer listed as a consumer of the outer secret.
 - A file that cannot be parsed (a Helm template, a top-level YAML list, broken
   YAML) no longer aborts `scan`. It is skipped with a warning on stderr that
   names the file and the reason, and the summary line counts the warnings.

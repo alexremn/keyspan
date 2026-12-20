@@ -6,9 +6,9 @@ package scan
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -25,12 +25,6 @@ const (
 	ghaWorkflowsRelpath  = ".github/workflows"
 )
 
-// secretsExprRe matches a single `${{ secrets.NAME }}` expression and captures NAME.
-var secretsExprRe = regexp.MustCompile(`\$\{\{\s*secrets\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
-
-// envExprRe matches a single `${{ env.NAME }}` expression and captures NAME.
-var envExprRe = regexp.MustCompile(`\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
-
 type ghaScanner struct {
 	opts ScanOptions
 }
@@ -38,25 +32,6 @@ type ghaScanner struct {
 func newGHAScanner(opts ScanOptions) *ghaScanner { return &ghaScanner{opts: opts} }
 
 func (s *ghaScanner) Name() string { return ghaSurface }
-
-// workflow is the minimal shape of a GitHub Actions workflow we read.
-type workflow struct {
-	Env  map[string]yaml.Node `yaml:"env"`
-	Jobs map[string]ghaJob    `yaml:"jobs"`
-}
-
-type ghaJob struct {
-	Env   map[string]yaml.Node `yaml:"env"`
-	Steps []ghaStep            `yaml:"steps"`
-}
-
-type ghaStep struct {
-	ID   string               `yaml:"id"`
-	Name string               `yaml:"name"`
-	Run  string               `yaml:"run"`
-	Env  map[string]yaml.Node `yaml:"env"`
-	With map[string]yaml.Node `yaml:"with"`
-}
 
 func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
 	wfDir := filepath.Join(root, ghaWorkflowsRelpath)
@@ -131,60 +106,112 @@ func (s *ghaScanner) scanWorkflowFile(
 	if err != nil {
 		return fmt.Errorf("gha: read %s: %w", relpath, err)
 	}
-	var wf workflow
-	if err := yaml.Unmarshal(raw, &wf); err != nil {
+	wf, err := decodeWorkflow(raw)
+	if err != nil {
 		s.opts.warn(relpath, "not valid YAML")
 		return nil
 	}
+	if usesAllSecrets(wf) {
+		s.opts.warn(relpath, "uses the whole secrets context")
+	}
 
-	// Workflow-level env: key -> secret name (only when value is exactly a secrets.* expr).
-	wfEnv := envSecretMap(wf.Env)
-
-	jobNames := sortedKeys(wf.Jobs)
-	for _, jobName := range jobNames {
-		job := wf.Jobs[jobName]
-		jobEnv := mergeEnv(wfEnv, envSecretMap(job.Env))
-		for idx, step := range job.Steps {
-			stepName := stepLabel(step, idx)
-			consumerKey := fmt.Sprintf("gha:%s#%s.%s", relpath, jobName, stepName)
-			consumerID := graph.NodeID(graph.NodeConsumer, consumerKey)
-			addNode(graph.Node{
-				ID:    consumerID,
-				Type:  graph.NodeConsumer,
-				Name:  consumerKey,
-				Attrs: map[string]string{"surface": ghaSurface, "file": relpath, "job": jobName, "step": stepName},
-			})
-
-			stepEnv := mergeEnv(jobEnv, envSecretMap(step.Env))
-
-			// Direct secrets.* references.
-			for _, secretName := range directSecretRefs(step) {
-				emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
-			}
-
-			// One-hop env indirection: env.KEY where KEY resolves to a secret.
-			for _, secretName := range envIndirectRefs(step, stepEnv) {
-				emitSecretReference(consumerID, secretName, relpath, ghaEnvIndirectRuleID, addNode, addEdge)
-			}
+	if refs := secretRefs(without(wf, "on", "jobs")); len(refs) > 0 {
+		consumerID := addGHAConsumer("gha:"+relpath, map[string]string{"file": relpath}, addNode)
+		for _, secretName := range refs {
+			emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
 		}
+	}
+
+	wfEnv := envSecrets(wf["env"])
+	jobs := asMap(wf["jobs"])
+	for _, jobName := range sortedKeys(jobs) {
+		s.scanJob(relpath, jobName, asMap(jobs[jobName]), wfEnv, addNode, addEdge)
 	}
 	return nil
 }
 
-// directSecretRefs returns the distinct secret names directly referenced by a step
-// via `${{ secrets.NAME }}` in its `with:` values and `run:` script.
-func directSecretRefs(step ghaStep) []string {
-	found := map[string]bool{}
-	collect := func(text string) {
-		for _, m := range secretsExprRe.FindAllStringSubmatch(text, -1) {
-			found[m[1]] = true
+func (s *ghaScanner) scanJob(
+	relpath, jobName string,
+	job map[string]any,
+	wfEnv map[string][]string,
+	addNode func(graph.Node),
+	addEdge func(graph.Edge),
+) {
+	uses, _ := job["uses"].(string)
+	if job["secrets"] == "inherit" && uses != "" && !strings.HasPrefix(uses, "./") {
+		s.opts.warn(relpath, "passes every secret to another repository's workflow")
+	}
+
+	jobKey := fmt.Sprintf("gha:%s#%s", relpath, jobName)
+	if refs := secretRefs(without(job, "steps")); len(refs) > 0 {
+		consumerID := addGHAConsumer(jobKey, map[string]string{"file": relpath, "job": jobName}, addNode)
+		for _, secretName := range refs {
+			emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
 		}
 	}
-	collect(step.Run)
-	for _, v := range step.With {
-		collect(scalarText(v))
+
+	jobEnv := mergeEnv(wfEnv, envSecrets(job["env"]))
+	steps, _ := job["steps"].([]any)
+	for idx, rawStep := range steps {
+		step := asMap(rawStep)
+		stepName := stepLabel(step, idx)
+		consumerID := addGHAConsumer(jobKey+"."+stepName,
+			map[string]string{"file": relpath, "job": jobName, "step": stepName}, addNode)
+
+		// Indirect references go first: both rules give the same edge ID and the
+		// first one wins, so a secret read through env.KEY keeps that evidence.
+		for _, secretName := range envRefs(step, mergeEnv(jobEnv, envSecrets(step["env"]))) {
+			emitSecretReference(consumerID, secretName, relpath, ghaEnvIndirectRuleID, addNode, addEdge)
+		}
+		for _, secretName := range secretRefs(step) {
+			emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
+		}
 	}
-	return sortedSet(found)
+}
+
+// decodeWorkflow decodes a workflow with every scalar kept as written, so a step
+// named 3.10 stays "3.10" and all keys are strings.
+func decodeWorkflow(raw []byte) (map[string]any, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	keepScalarText(&doc)
+	var wf map[string]any
+	err := doc.Decode(&wf)
+	return wf, err
+}
+
+func keepScalarText(n *yaml.Node) {
+	if n.Kind == yaml.ScalarNode && n.Tag != "!!null" && n.Tag != "!!merge" {
+		n.Tag = "!!str"
+	}
+	for _, child := range n.Content {
+		keepScalarText(child)
+	}
+}
+
+// asMap returns v as a map, or nil when the workflow has another shape there.
+func asMap(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}
+
+// without returns a copy of m that lacks the given keys.
+func without(m map[string]any, keys ...string) map[string]any {
+	out := maps.Clone(m)
+	for _, k := range keys {
+		delete(out, k)
+	}
+	return out
+}
+
+// addGHAConsumer adds a consumer node named key and returns its ID.
+func addGHAConsumer(key string, attrs map[string]string, addNode func(graph.Node)) string {
+	attrs["surface"] = ghaSurface
+	id := graph.NodeID(graph.NodeConsumer, key)
+	addNode(graph.Node{ID: id, Type: graph.NodeConsumer, Name: key, Attrs: attrs})
+	return id
 }
 
 func emitSecretReference(
@@ -223,65 +250,29 @@ func emitSecretReference(
 	})
 }
 
-// envSecretMap returns env-key -> secret-name for entries whose value is exactly
-// a single `${{ secrets.NAME }}` expression. Non-secret env values are ignored.
-func envSecretMap(env map[string]yaml.Node) map[string]string {
-	out := map[string]string{}
-	for k, v := range env {
-		text := scalarText(v)
-		m := secretsExprRe.FindStringSubmatch(text)
-		if m == nil {
-			continue
-		}
-		out[k] = m[1]
+// envSecrets maps each key of an env block to the secrets in its value. Keys
+// without a secret are kept, because they hide an outer key of the same name.
+func envSecrets(env any) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range asMap(env) {
+		out[k] = secretRefs(v)
 	}
 	return out
 }
 
 // mergeEnv layers child env over parent env (child wins), returning a new map.
-func mergeEnv(parent, child map[string]string) map[string]string {
-	out := make(map[string]string, len(parent)+len(child))
-	for k, v := range parent {
-		out[k] = v
-	}
-	for k, v := range child {
-		out[k] = v
-	}
+func mergeEnv(parent, child map[string][]string) map[string][]string {
+	out := make(map[string][]string, len(parent)+len(child))
+	maps.Copy(out, parent)
+	maps.Copy(out, child)
 	return out
 }
 
-// envIndirectRefs returns distinct secret names reached via one hop of `${{ env.KEY }}`
-// where KEY is bound (at step/job/workflow scope) to a secrets.* expression.
-func envIndirectRefs(step ghaStep, env map[string]string) []string {
-	found := map[string]bool{}
-	collect := func(text string) {
-		for _, m := range envExprRe.FindAllStringSubmatch(text, -1) {
-			if secretName, ok := env[m[1]]; ok {
-				found[secretName] = true
-			}
+func stepLabel(step map[string]any, idx int) string {
+	for _, key := range []string{"id", "name"} {
+		if label, _ := step[key].(string); label != "" {
+			return label
 		}
-	}
-	collect(step.Run)
-	for _, v := range step.With {
-		collect(scalarText(v))
-	}
-	return sortedSet(found)
-}
-
-// scalarText renders a yaml.Node value to a string for expression scanning.
-func scalarText(n yaml.Node) string {
-	if n.Kind == yaml.ScalarNode {
-		return n.Value
-	}
-	return ""
-}
-
-func stepLabel(step ghaStep, idx int) string {
-	if step.ID != "" {
-		return step.ID
-	}
-	if step.Name != "" {
-		return step.Name
 	}
 	return fmt.Sprintf("step%d", idx)
 }
@@ -293,13 +284,4 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func sortedSet(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }

@@ -53,6 +53,8 @@ Full walkthrough: [examples/README.md](examples/README.md).
 ```text
 DATABASE_PASSWORD
   identity cluster: 3 correlated secrets
+  ├─ gha:.github/workflows/ci.yml#build  [high 1.00]
+  │    references — gha-reference — secrets.DATABASE_PASSWORD referenced in .github/workflows/ci.yml
   ├─ gha:.github/workflows/ci.yml#build.migrate  [high 1.00]
   │    references — gha-reference — secrets.DATABASE_PASSWORD referenced in .github/workflows/ci.yml
   ├─ prod/Deployment/api [api]  [low 0.55]
