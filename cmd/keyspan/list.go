@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -62,9 +64,49 @@ func runList(cmd *cobra.Command, _ []string) error {
 		return enc.Encode(items)
 	}
 	for _, it := range items {
-		fmt.Fprintf(w, "id:%s  %s  %d consumer(s)\n", it.ID, it.Name, it.Consumers)
+		fmt.Fprintf(w, "id:%s  %s%s  %d consumer(s)\n",
+			it.ID, displayText(it.Name), withScope(scopeText(it.Surface, it.Repo, it.Namespace)), it.Consumers)
 	}
 	return nil
+}
+
+// scopeText says where a secret lives: its surface, then repo/namespace,
+// skipping empty parts. Each part is safe to print.
+func scopeText(surface, repo, namespace string) string {
+	var parts, place []string
+	if surface != "" {
+		parts = append(parts, displayText(surface))
+	}
+	for _, p := range []string{repo, namespace} {
+		if p != "" {
+			place = append(place, displayText(p))
+		}
+	}
+	if len(place) > 0 {
+		parts = append(parts, strings.Join(place, "/"))
+	}
+	return strings.Join(parts, " ")
+}
+
+// withScope is scope as a column after the name: two spaces, then scope, or
+// nothing when scope is empty.
+func withScope(scope string) string {
+	if scope == "" {
+		return ""
+	}
+	return "  " + scope
+}
+
+// displayText returns s as written when it holds only printable ASCII other
+// than space, else quoted, so a value from a scanned file cannot send control
+// characters to the terminal or blur the columns.
+func displayText(s string) string {
+	for _, r := range s {
+		if r <= ' ' || r > '~' {
+			return strconv.Quote(s)
+		}
+	}
+	return s
 }
 
 // listItems returns every secret node, sorted by name then id.

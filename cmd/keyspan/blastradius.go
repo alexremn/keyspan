@@ -102,10 +102,11 @@ func listCandidates(cmd *cobra.Command, candidates []graph.Node) {
 	}
 }
 
-// candidateLine formats an ambiguous-ref candidate. It starts with id:<id> so
-// it can be copied as a ref.
+// candidateLine formats an ambiguous-ref candidate, with its scope so
+// same-named candidates differ. It starts with id:<id> so it can be copied as a ref.
 func candidateLine(n graph.Node) string {
-	return fmt.Sprintf("id:%s  (%s) %s", n.ID, n.Type, n.Name)
+	scope := scopeText(n.Attrs["surface"], n.Attrs["repo"], n.Attrs["namespace"])
+	return fmt.Sprintf("id:%s  (%s) %s%s", n.ID, n.Type, displayText(n.Name), withScope(scope))
 }
 
 // outputWriter returns the target for rendered output: a file when --out is set,

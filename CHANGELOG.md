@@ -33,8 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `metadata.namespace` no longer counts as `default` and gets no namespace owner.
   Workflow and CODEOWNERS consumers are scoped by repository too. `list --format
   json` now fills `repo`, `surface` and `namespace`, and `blast-radius` prints a
-  `repo:` line per consumer when the consumers span several repositories. The
-  GitHub Action scans under the repository's name (`github.repository`).
+  `repo:` line per consumer when the consumers span several repositories. `list`
+  rows and the candidates of an ambiguous ref now show the surface, repository
+  and namespace after the name, quoting any value with a character outside
+  printable ASCII. The GitHub Action scans under the repository's name
+  (`github.repository`). Known limit: GitHub environment secrets are not yet
+  told apart from each other or from a repository secret of the same name.
 
 ### Fixed
 
