@@ -10,8 +10,8 @@
     "Email": "demo@example.com",
     "Date": "2026-06-15T00:00:00Z",
     "Fingerprint": "0000000000000000000000000000000000000000:config/database.yml:generic-api-key:12",
-    "Match": "password: s3cr3t-pw-do-not-use",
-    "Secret": "s3cr3t-pw-do-not-use"
+    "Match": "DATABASE_PASSWORD: REDACTED",
+    "Secret": "REDACTED"
   },
   {
     "RuleID": "aws-access-token",

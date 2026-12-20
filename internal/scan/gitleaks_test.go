@@ -50,7 +50,7 @@ func TestScanGitleaksBasicEmitsFindingSecretEdge(t *testing.T) {
 		t.Fatalf("no finding node emitted: %+v", nodes)
 	}
 	wantFindingID := graph.NodeID(graph.NodeFinding,
-		"gitleaks:9a1b2c3d4e5f60718293a4b5c6d7e8f901234567:config/prod.env:aws-access-token:12")
+		"gitleaks:9a1b2c3d4e5f60718293a4b5c6d7e8f901234567:config/prod.env:aws-access-token:12:0")
 	if finding.ID != wantFindingID {
 		t.Fatalf("finding ID = %q, want %q", finding.ID, wantFindingID)
 	}

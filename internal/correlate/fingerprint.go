@@ -3,15 +3,12 @@
 // internal/correlate/fingerprint.go
 package correlate
 
-import (
-	"sort"
+import "github.com/alexremn/keyspan/internal/graph"
 
-	"github.com/alexremn/keyspan/internal/graph"
-)
-
-// fingerprintMatch correlates two Secret nodes that share a non-empty
-// value-fingerprint. Fingerprints are salted HMAC hashes (never raw values),
-// so MatchedTokens carries hashes only. Highest-confidence rule (0.95).
+// fingerprintMatch correlates Secret nodes that share a non-empty
+// value-fingerprint, each to the one with the lowest ID. Fingerprints are
+// salted HMAC hashes (never raw values), so MatchedTokens carries hashes only.
+// Highest-confidence rule (0.95).
 type fingerprintMatch struct{}
 
 func (fingerprintMatch) ID() string { return "fingerprint-match" }
@@ -28,16 +25,9 @@ func (r fingerprintMatch) Apply(g *graph.Graph) []graph.Edge {
 
 	var edges []graph.Edge
 	for fp, nodes := range byFP {
-		if len(nodes) < 2 {
-			continue
-		}
-		// Deterministic ordering so emitted edges are stable across runs.
-		sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
-		for i := 0; i < len(nodes); i++ {
-			for j := i + 1; j < len(nodes); j++ {
-				edges = append(edges, r.edge(nodes[i], nodes[j], fp))
-			}
-		}
+		edges = append(edges, linkToLowest(nodes, func(hub, n graph.Node) graph.Edge {
+			return r.edge(hub, n, fp)
+		})...)
 	}
 	return edges
 }

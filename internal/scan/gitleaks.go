@@ -10,7 +10,6 @@ import (
 	"os"
 
 	"github.com/alexremn/keyspan/internal/graph"
-	"github.com/alexremn/keyspan/internal/normalize"
 )
 
 // gitleaksFinding is the subset of a gitleaks JSON-array record keyspan reads.
@@ -20,6 +19,7 @@ type gitleaksFinding struct {
 	RuleID      string `json:"RuleID"`
 	File        string `json:"File"`
 	StartLine   int    `json:"StartLine"`
+	StartColumn int    `json:"StartColumn"`
 	Commit      string `json:"Commit"`
 	Fingerprint string `json:"Fingerprint"`
 	Secret      string `json:"Secret"`
@@ -64,8 +64,9 @@ func (g *gitleaksIngester) Ingest(_ context.Context, reportPath string) ([]graph
 }
 
 func (g *gitleaksIngester) recordToGraph(rec gitleaksFinding) (graph.Node, graph.Node, graph.Edge) {
-	findingKey := "gitleaks:" + rec.Fingerprint
-	findingID := graph.NodeID(graph.NodeFinding, findingKey)
+	// gitleaks' Fingerprint names the line; the column tells apart two findings on it.
+	locID := fmt.Sprintf("%s:%d", rec.Fingerprint, rec.StartColumn)
+	findingID := graph.NodeID(graph.NodeFinding, "gitleaks:"+locID)
 	finding := graph.Node{
 		ID:   findingID,
 		Type: graph.NodeFinding,
@@ -78,22 +79,10 @@ func (g *gitleaksIngester) recordToGraph(rec gitleaksFinding) (graph.Node, graph
 		},
 	}
 
-	// Secret node keyed by the finding location id (no name available from gitleaks).
-	secretKey := "fp:" + rec.Fingerprint
-	var fingerprint string
-	if rec.Secret != "" {
-		// Compute the value-fingerprint, then discard the raw literal forever.
-		fingerprint = normalize.Fingerprint(g.salt, rec.Secret)
-		secretKey = "fp:" + fingerprint
-	}
-	secretID := graph.NodeID(graph.NodeSecret, secretKey)
-	secret := graph.Node{
-		ID:          secretID,
-		Type:        graph.NodeSecret,
-		Name:        rec.RuleID,
-		Fingerprint: fingerprint,
-		Attrs:       map[string]string{"source": "gitleaks"},
-	}
+	// The raw Secret/Match are read here only; neither is kept.
+	secret := findingSecret(g.salt, "gitleaks", locID, rec.Secret,
+		assignedName(rec.Match, rec.Secret), rec.RuleID)
+	secretID := secret.ID
 
 	edge := graph.Edge{
 		ID:         graph.EdgeID(findingID, secretID, graph.EdgeDetectedAs),

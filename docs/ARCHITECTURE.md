@@ -57,6 +57,12 @@ recomputes correlation over the current graph.
 | `reference-chain` | ExternalSecret `syncs` → Secret ← workload `injects`/`mounts` | 0.90 | High |
 | `name-match` | names match under name-grade normalization | 0.55 | Low |
 
+`fingerprint-match` and `name-match` link each member of a group to the member
+with the lowest id, so the widest-path search joins every pair at the rule's
+confidence with n-1 edges. `name-match` skips secrets that a finding named after
+its rule (`name_source=rule`); a gitleaks finding whose match assigns the value to
+a name (`DATABASE_PASSWORD=...`) is named after it (`name_source=match`).
+
 **Confidence bands (half-open):** High ≥ 0.85 · Medium [0.60, 0.85) · Low < 0.60.
 `--min-confidence` is an inclusive display gate (default 0.50).
 
@@ -64,7 +70,9 @@ recomputes correlation over the current graph.
 
 Given a starting Secret (resolved from a `name:`/`fp:`/`finding:`/`id:` ref; `id:<id>` is a secret node ID as printed by
 `list`. `name:` and bare refs match exactly first, and fall back to a
-case-insensitive match when there is no exact one):
+case-insensitive match when there is no exact one; among the matches, a scanned
+secret wins over a finding's. `finding:<id>` starts from the secret the finding
+was detected as):
 
 1. Build the identity cluster via **widest-path (maximin)** search over
    `correlates` edges — a max-heap on the bottleneck confidence of the best path;

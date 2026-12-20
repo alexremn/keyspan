@@ -4,6 +4,7 @@
 package correlate
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/alexremn/keyspan/internal/graph"
@@ -93,5 +94,72 @@ func TestCorrelateFingerprintMatchEmptyShared(t *testing.T) {
 	// Assert
 	if len(edges) != 0 {
 		t.Fatalf("empty fingerprints correlated: got %d edges, want 0", len(edges))
+	}
+}
+
+// clusterAt reports whether every node in ids reaches every other at minConf.
+func clusterAt(g *graph.Graph, ids []string, minConf float64) bool {
+	for _, id := range ids {
+		if len(g.BlastRadius(id, minConf).Cluster) != len(ids) {
+			return false
+		}
+	}
+	return true
+}
+
+// correlated builds a graph of nodes plus the edges Correlate computes for it.
+func correlated(nodes []graph.Node) (*graph.Graph, []graph.Edge) {
+	g := graph.New()
+	for _, n := range nodes {
+		g.AddNode(n)
+	}
+	edges := Correlate(g, Options{})
+	for _, e := range edges {
+		g.AddEdge(e)
+	}
+	return g, edges
+}
+
+func TestSameValueLinksAsStar(t *testing.T) {
+	// Arrange: 200 differently named secrets with one value.
+	var nodes []graph.Node
+	var ids []string
+	for i := 0; i < 200; i++ {
+		n := secretNode(t, fmt.Sprintf("SECRET_%03d", i), "deadbeefdeadbeefdeadbeefdeadbeef")
+		nodes = append(nodes, n)
+		ids = append(ids, n.ID)
+	}
+
+	// Act
+	g, edges := correlated(nodes)
+
+	// Assert
+	if len(edges) != 199 {
+		t.Fatalf("edges = %d, want 199", len(edges))
+	}
+	if !clusterAt(g, ids, graph.ConfFingerprintMatch) {
+		t.Errorf("not every pair is connected at %v", graph.ConfFingerprintMatch)
+	}
+	if n := len(g.BlastRadius(ids[0], 0.96).Cluster); n != 1 {
+		t.Errorf("cluster at 0.96 = %d secrets, want only the start", n)
+	}
+}
+
+func TestSameValuePairInNameGroupJoinsAtFingerprintConfidence(t *testing.T) {
+	// Arrange: a and b share a name and a value; c shares only the value and has
+	// the lowest id, so the fingerprint and name groups have different hubs.
+	mk := func(id, name string) graph.Node {
+		n := secretNode(t, name, "deadbeefdeadbeefdeadbeefdeadbeef")
+		n.ID = id
+		return n
+	}
+	a, b, c := mk("id-a", "DB_PASSWORD"), mk("id-b", "DB_PASSWORD"), mk("id-0", "OTHER_NAME")
+
+	// Act
+	g, _ := correlated([]graph.Node{a, b, c})
+
+	// Assert
+	if !clusterAt(g, []string{a.ID, b.ID, c.ID}, graph.ConfFingerprintMatch) {
+		t.Errorf("a and b are not connected at %v", graph.ConfFingerprintMatch)
 	}
 }

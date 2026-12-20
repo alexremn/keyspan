@@ -30,7 +30,7 @@ func TestScanTrufflehogBasicEmitsFindingSecretEdge(t *testing.T) {
 	if !ok {
 		t.Fatalf("no finding node emitted: %+v", nodes)
 	}
-	wantID := graph.NodeID(graph.NodeFinding, "trufflehog:config/prod.env:12:AWS")
+	wantID := graph.NodeID(graph.NodeFinding, "trufflehog:config/prod.env:12:AWS:0")
 	if finding.ID != wantID {
 		t.Fatalf("finding ID = %q, want %q", finding.ID, wantID)
 	}

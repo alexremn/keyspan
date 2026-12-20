@@ -4,6 +4,7 @@
 package correlate
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/alexremn/keyspan/internal/graph"
@@ -96,5 +97,53 @@ func TestCorrelateNameMatchEmptyNameSkipped(t *testing.T) {
 	// Assert
 	if len(edges) != 0 {
 		t.Fatalf("empty graded names correlated: got %d, want 0", len(edges))
+	}
+}
+
+func TestCorrelateNameMatchSkipsRuleNamedFindings(t *testing.T) {
+	// Arrange: two findings named after their rule, and one named by its match.
+	g := graph.New()
+	for _, key := range []string{"a", "b"} {
+		n := secretNode(t, "generic-api-key", "")
+		n.ID = graph.NodeID(graph.NodeSecret, "finding:gitleaks:"+key)
+		n.Attrs["name_source"] = "rule"
+		g.AddNode(n)
+	}
+	named := secretNode(t, "generic_api_key", "")
+	named.Attrs["name_source"] = "match"
+	g.AddNode(named)
+
+	// Act
+	edges := nameMatch{}.Apply(g)
+
+	// Assert
+	if len(edges) != 0 {
+		t.Fatalf("rule-named findings correlated: got %d edges, want 0", len(edges))
+	}
+}
+
+func TestCorrelateNameMatchLinksGroupAsStar(t *testing.T) {
+	// Arrange: five secrets with one name in different scopes.
+	var nodes []graph.Node
+	var ids []string
+	for i := 0; i < 5; i++ {
+		n := secretNode(t, "DATABASE_PASSWORD", "")
+		n.ID = graph.NodeID(graph.NodeSecret, fmt.Sprintf("gha:repo%d/DATABASE_PASSWORD", i))
+		nodes = append(nodes, n)
+		ids = append(ids, n.ID)
+	}
+
+	// Act
+	g, edges := correlated(nodes)
+
+	// Assert: n-1 edges; every pair joins at exactly 0.55, not above.
+	if len(edges) != 4 {
+		t.Fatalf("edges = %d, want 4", len(edges))
+	}
+	if !clusterAt(g, ids, graph.ConfNameMatch) {
+		t.Errorf("not every pair is connected at %v", graph.ConfNameMatch)
+	}
+	if len(g.BlastRadius(ids[0], 0.56).Cluster) != 1 {
+		t.Errorf("pairs connected above %v", graph.ConfNameMatch)
 	}
 }
