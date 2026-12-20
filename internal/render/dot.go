@@ -69,19 +69,29 @@ func (dotRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error 
 				continue
 			}
 			seen[k] = true
-			label := fmt.Sprintf("%.2f", e.Confidence)
-			if opts.IncludeLocations {
-				if loc := firstLocation(e); loc != "" {
-					label = label + "\\n" + dotEscape(loc)
-				}
-			}
-			b.WriteString("  \"" + e.Src + "\" -> \"" + e.Dst + "\" [label=\"" + label + "\"];\n")
+			b.WriteString("  \"" + e.Src + "\" -> \"" + e.Dst + "\" [" + dotEdgeAttrs(e, opts) + "];\n")
 		}
 	}
 
 	b.WriteString("}\n")
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// dotEdgeAttrs labels an edge with its confidence. A correlates edge is an
+// undirected, dashed link that also names its rule; any other edge carries its
+// first location when opts.IncludeLocations is set.
+func dotEdgeAttrs(e graph.Edge, opts Options) string {
+	label := fmt.Sprintf("%.2f", e.Confidence)
+	if e.Type == graph.EdgeCorrelates {
+		return "label=\"" + dotEscape(e.Provenance.RuleID) + " " + label + "\", dir=none, style=dashed"
+	}
+	if opts.IncludeLocations {
+		if loc := firstLocation(e); loc != "" {
+			label = label + "\\n" + dotEscape(loc)
+		}
+	}
+	return "label=\"" + label + "\""
 }
 
 // dotEscape escapes characters that would break a DOT double-quoted string.

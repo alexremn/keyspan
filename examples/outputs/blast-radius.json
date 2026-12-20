@@ -134,6 +134,42 @@
       "band": "low",
       "chain": [
         {
+          "id": "7eba2a0ae1008a88b2a46461109b1000",
+          "src": "365edb8eaf02861d4fc4d81ebb2d733e",
+          "dst": "775babeeb35a89a08ff14c530294527c",
+          "type": "correlates",
+          "direction": "undirected",
+          "confidence": 0.55,
+          "provenance": {
+            "rule_id": "name-match",
+            "evidence": [
+              "names match under name-grade normalization"
+            ],
+            "matched_tokens": [
+              "database-password",
+              "DATABASE_PASSWORD"
+            ]
+          }
+        },
+        {
+          "id": "571675be2e751ca2258517fbd563208b",
+          "src": "365edb8eaf02861d4fc4d81ebb2d733e",
+          "dst": "7b3654df8c486c7a28b8cb3c5c1f8a5b",
+          "type": "correlates",
+          "direction": "undirected",
+          "confidence": 0.55,
+          "provenance": {
+            "rule_id": "name-match",
+            "evidence": [
+              "names match under name-grade normalization"
+            ],
+            "matched_tokens": [
+              "database-password",
+              "DATABASE_PASSWORD"
+            ]
+          }
+        },
+        {
           "id": "a53c5066272453a4ac36f074a4e12e87",
           "src": "c82751c914676b005db26fcf00ccd0d6",
           "dst": "7b3654df8c486c7a28b8cb3c5c1f8a5b",
@@ -167,6 +203,24 @@
       "confidence": 0.55,
       "band": "low",
       "chain": [
+        {
+          "id": "7eba2a0ae1008a88b2a46461109b1000",
+          "src": "365edb8eaf02861d4fc4d81ebb2d733e",
+          "dst": "775babeeb35a89a08ff14c530294527c",
+          "type": "correlates",
+          "direction": "undirected",
+          "confidence": 0.55,
+          "provenance": {
+            "rule_id": "name-match",
+            "evidence": [
+              "names match under name-grade normalization"
+            ],
+            "matched_tokens": [
+              "database-password",
+              "DATABASE_PASSWORD"
+            ]
+          }
+        },
         {
           "id": "79fc905d88db1d47387741154d959041",
           "src": "6766c61faca49e301646d45b48526a5a",
@@ -213,6 +267,24 @@
       "confidence": 0.55,
       "band": "low",
       "chain": [
+        {
+          "id": "7eba2a0ae1008a88b2a46461109b1000",
+          "src": "365edb8eaf02861d4fc4d81ebb2d733e",
+          "dst": "775babeeb35a89a08ff14c530294527c",
+          "type": "correlates",
+          "direction": "undirected",
+          "confidence": 0.55,
+          "provenance": {
+            "rule_id": "name-match",
+            "evidence": [
+              "names match under name-grade normalization"
+            ],
+            "matched_tokens": [
+              "database-password",
+              "DATABASE_PASSWORD"
+            ]
+          }
+        },
         {
           "id": "52ad93f9120668d6621351e965fa17d0",
           "src": "59ad780a78ca966649e717495a1df8fb",

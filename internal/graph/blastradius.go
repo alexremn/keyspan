@@ -5,6 +5,7 @@ package graph
 import (
 	"container/heap"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -125,13 +126,19 @@ type pathItem struct {
 	index      int
 }
 
-// maxHeap orders by bottleneck descending (widest path first).
+// maxHeap orders by bottleneck descending (widest path first), then by node ID
+// so that equal paths are expanded in the same order whatever the insertion order.
 type maxHeap []*pathItem
 
-func (h maxHeap) Len() int           { return len(h) }
-func (h maxHeap) Less(i, j int) bool { return h[i].bottleneck > h[j].bottleneck }
-func (h maxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i]; h[i].index = i; h[j].index = j }
-func (h *maxHeap) Push(x any)        { it := x.(*pathItem); it.index = len(*h); *h = append(*h, it) }
+func (h maxHeap) Len() int { return len(h) }
+func (h maxHeap) Less(i, j int) bool {
+	if h[i].bottleneck != h[j].bottleneck {
+		return h[i].bottleneck > h[j].bottleneck
+	}
+	return h[i].id < h[j].id
+}
+func (h maxHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i]; h[i].index = i; h[j].index = j }
+func (h *maxHeap) Push(x any)   { it := x.(*pathItem); it.index = len(*h); *h = append(*h, it) }
 func (h *maxHeap) Pop() any {
 	old := *h
 	n := len(old)
@@ -163,14 +170,33 @@ func (g *Graph) BlastRadius(startID string, minConfidence float64) QueryResult {
 	return QueryResult{Start: start, Cluster: cluster, Consumers: consumers}
 }
 
-// widestPaths returns each reachable secret's best path bottleneck from startID,
-// keeping only nodes whose bottleneck >= minConfidence. Cycle-safe via finalized set.
-func (g *Graph) widestPaths(startID string, minConfidence float64) map[string]float64 {
-	best := map[string]float64{startID: 1.0}
+// reach is how the widest-path search reached a secret: the path bottleneck and
+// the correlates edge of the last hop (zero for the start).
+type reach struct {
+	bottleneck float64
+	via        Edge
+}
+
+// wider reports whether r is a better way than o to reach id: a higher
+// bottleneck, then a lower predecessor ID, then a lower edge ID.
+func (r reach) wider(o reach, id string) bool {
+	if r.bottleneck != o.bottleneck {
+		return r.bottleneck > o.bottleneck
+	}
+	if p, q := otherEnd(r.via, id), otherEnd(o.via, id); p != q {
+		return p < q
+	}
+	return r.via.ID < o.via.ID
+}
+
+// widestPaths returns how each reachable secret is best reached from startID,
+// keeping only nodes whose bottleneck >= minConfidence. A finalized node is never
+// re-linked, so the via edges form a tree rooted at startID.
+func (g *Graph) widestPaths(startID string, minConfidence float64) map[string]reach {
+	best := map[string]reach{startID: {bottleneck: 1.0}}
 	finalized := map[string]bool{}
 
 	h := &maxHeap{}
-	heap.Init(h)
 	heap.Push(h, &pathItem{id: startID, bottleneck: 1.0})
 
 	for h.Len() > 0 {
@@ -182,17 +208,29 @@ func (g *Graph) widestPaths(startID string, minConfidence float64) map[string]fl
 
 		for _, e := range g.correlateNeighbors(cur.id) {
 			nbr := otherEnd(e, cur.id)
-			cand := minF(cur.bottleneck, e.Confidence)
-			if cand < minConfidence {
+			cand := reach{bottleneck: minF(cur.bottleneck, e.Confidence), via: e}
+			if finalized[nbr] || cand.bottleneck < minConfidence {
 				continue
 			}
-			if known, seen := best[nbr]; !seen || cand > known {
-				best[nbr] = cand
-				heap.Push(h, &pathItem{id: nbr, bottleneck: cand})
+			if known, seen := best[nbr]; seen && !cand.wider(known, nbr) {
+				continue
 			}
+			best[nbr] = cand
+			heap.Push(h, &pathItem{id: nbr, bottleneck: cand.bottleneck})
 		}
 	}
 	return best
+}
+
+// pathTo returns the correlates edges from the start to id, in path order.
+func pathTo(best map[string]reach, id string) []Edge {
+	var path []Edge
+	for r := best[id]; r.via.ID != ""; r = best[id] {
+		path = append(path, r.via)
+		id = otherEnd(r.via, id)
+	}
+	slices.Reverse(path)
+	return path
 }
 
 // correlateNeighbors returns undirected correlate edges touching id (either end).
@@ -219,11 +257,12 @@ func otherEnd(e Edge, id string) string {
 }
 
 // collectConsumers walks incoming structural edges of every cluster secret to reach
-// Consumer/Finding nodes, attaching the cluster bottleneck as path confidence.
-func (g *Graph) collectConsumers(cluster map[string]float64) []ConsumerHit {
+// Consumer/Finding nodes, attaching the cluster bottleneck as path confidence and
+// the path from the start, then the structural edge, as the chain.
+func (g *Graph) collectConsumers(cluster map[string]reach) []ConsumerHit {
 	hits := map[string]*ConsumerHit{}
 
-	for secretID, bottleneck := range cluster {
+	for secretID, r := range cluster {
 		for _, e := range g.InEdges(secretID) {
 			if !consumerEdgeTypes[e.Type] {
 				continue
@@ -232,21 +271,14 @@ func (g *Graph) collectConsumers(cluster map[string]float64) []ConsumerHit {
 			if !ok {
 				continue
 			}
-			existing, seen := hits[cnode.ID]
-			if seen {
-				if existing.Confidence > bottleneck {
-					continue
-				}
-				// Equal confidence: keep the lexically smaller edge ID for stability.
-				if existing.Confidence == bottleneck && existing.Chain[0].ID <= e.ID {
-					continue
-				}
+			if kept, seen := hits[cnode.ID]; seen && !beats(r.bottleneck, e, kept) {
+				continue
 			}
 			hits[cnode.ID] = &ConsumerHit{
 				Node:       cnode,
-				Confidence: bottleneck,
-				Band:       BandOf(bottleneck),
-				Chain:      []Edge{e},
+				Confidence: r.bottleneck,
+				Band:       BandOf(r.bottleneck),
+				Chain:      append(pathTo(cluster, secretID), e),
 				Owners:     g.ownersOf(cnode.ID),
 			}
 		}
@@ -260,9 +292,26 @@ func (g *Graph) collectConsumers(cluster map[string]float64) []ConsumerHit {
 		if out[i].Confidence != out[j].Confidence {
 			return out[i].Confidence > out[j].Confidence
 		}
-		return out[i].Node.Name < out[j].Node.Name
+		if out[i].Node.Name != out[j].Node.Name {
+			return out[i].Node.Name < out[j].Node.Name
+		}
+		return out[i].Node.ID < out[j].Node.ID
 	})
 	return out
+}
+
+// beats reports whether reaching a consumer by structural edge e at confidence
+// conf is better than the hit kept so far: a higher confidence, then a lower
+// secret ID, then a lower edge ID.
+func beats(conf float64, e Edge, kept *ConsumerHit) bool {
+	if conf != kept.Confidence {
+		return conf > kept.Confidence
+	}
+	last := kept.Chain[len(kept.Chain)-1]
+	if e.Dst != last.Dst {
+		return e.Dst < last.Dst
+	}
+	return e.ID < last.ID
 }
 
 // ownersOf follows outgoing owned_by edges from id to Owner nodes.
@@ -276,7 +325,12 @@ func (g *Graph) ownersOf(id string) []Node {
 			owners = append(owners, o)
 		}
 	}
-	sort.Slice(owners, func(i, j int) bool { return owners[i].Name < owners[j].Name })
+	sort.Slice(owners, func(i, j int) bool {
+		if owners[i].Name != owners[j].Name {
+			return owners[i].Name < owners[j].Name
+		}
+		return owners[i].ID < owners[j].ID
+	})
 	return owners
 }
 

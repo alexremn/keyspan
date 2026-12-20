@@ -13,9 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   human|json`). Refs accept `id:<id>`, and the candidates printed for an ambiguous
   ref now start with `id:<id>` so they can be passed back in. `name:` and bare refs
   (`blast-radius token` finds `TOKEN`) ignore case unless an exact match exists.
+- `blast-radius` shows why each consumer is listed. The human output prints a
+  `linked by <rule> (<confidence>): <a> ~ <b>` line for each correlation hop from
+  the queried secret, and DOT and HTML draw those links as dashed lines without
+  arrows. Ties between equally confident paths are broken by node ID, then edge
+  ID, so the output is the same on every run.
 
 ### Changed
 
+- **Breaking:** a consumer's `chain` in `blast-radius --format json` (and the
+  HTML payload) is now the whole path: the `correlates` edges from the queried
+  secret in order, then the structural edge, which moves from `chain[0]` to the
+  last element. A `fingerprint-match` edge's `matched_tokens` is an empty array,
+  as it held fingerprints. The GitHub Action reads locations from `chain[-1]`.
 - Finding locations stay out of output unless `--include-locations` is set: JSON
   and HTML drop a finding's `file` and `line` attrs, and finding evidence no
   longer names the file and line. The human blast-radius output escapes control
