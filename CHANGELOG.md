@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A file that cannot be parsed (a Helm template, a top-level YAML list, broken
+  YAML) no longer aborts `scan`. It is skipped with a warning on stderr that
+  names the file and the reason, and the summary line counts the warnings.
+  `.git` and `node_modules` are no longer walked.
 - The error for a database with a different schema version now says to delete the
   DB file. It suggested a `--rebuild` flag that does not exist.
 

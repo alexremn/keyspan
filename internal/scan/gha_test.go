@@ -30,7 +30,7 @@ func ghaNodeByID(nodes []graph.Node, id string) (graph.Node, bool) {
 }
 
 func TestGHAScannerName(t *testing.T) {
-	s := newGHAScanner()
+	s := newGHAScanner(ScanOptions{})
 	if got := s.Name(); got != "gha" {
 		t.Fatalf("Name() = %q, want %q", got, "gha")
 	}
@@ -38,7 +38,7 @@ func TestGHAScannerName(t *testing.T) {
 
 func TestGHAScannerDirectSecretReference(t *testing.T) {
 	// Arrange
-	s := newGHAScanner()
+	s := newGHAScanner(ScanOptions{})
 
 	// Act
 	nodes, edges, err := s.Scan(context.Background(), "testdata/gha/repo")
@@ -99,7 +99,7 @@ func TestGHAScannerDirectSecretReference(t *testing.T) {
 
 func TestGHAScannerStepWithoutSecretsHasNoEdge(t *testing.T) {
 	// Arrange
-	s := newGHAScanner()
+	s := newGHAScanner(ScanOptions{})
 
 	// Act
 	_, edges, err := s.Scan(context.Background(), "testdata/gha/repo")
@@ -119,7 +119,7 @@ func TestGHAScannerStepWithoutSecretsHasNoEdge(t *testing.T) {
 
 func TestGHAScannerEnvIndirectionOneHop(t *testing.T) {
 	// Arrange
-	s := newGHAScanner()
+	s := newGHAScanner(ScanOptions{})
 
 	// Act
 	_, edges, err := s.Scan(context.Background(), "testdata/gha/repo")
@@ -157,7 +157,7 @@ func TestGHAScannerEnvIndirectionOneHop(t *testing.T) {
 
 func TestGHAScannerEnvIndirectionUnresolvedKeyNoEdge(t *testing.T) {
 	// Arrange
-	s := newGHAScanner()
+	s := newGHAScanner(ScanOptions{})
 
 	// Act
 	_, edges, err := s.Scan(context.Background(), "testdata/gha/repo")
