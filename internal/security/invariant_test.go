@@ -5,9 +5,11 @@ package security_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/alexremn/keyspan/internal/correlate"
@@ -138,6 +140,9 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 				t.Fatalf("render %s: %v", format, err)
 			}
 			renderOutputs[ref+" "+format] = buf.Bytes()
+			if format == "html" {
+				renderOutputs[ref+" html payload"] = decodeHTMLPayload(t, buf.Bytes())
+			}
 		}
 	}
 
@@ -150,6 +155,22 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 			t.Errorf("scanned folder path leaked into %s renderer output", format)
 		}
 	}
+}
+
+// decodeHTMLPayload returns the base64 keyspan-data payload of an HTML report
+// decoded, since the report embeds its data encoded and a plain search of the
+// HTML cannot see it.
+func decodeHTMLPayload(t *testing.T, html []byte) []byte {
+	t.Helper()
+	m := regexp.MustCompile(`id="keyspan-data">([^<]*)<`).FindSubmatch(html)
+	if m == nil {
+		t.Fatalf("html output has no keyspan-data payload")
+	}
+	payload, err := base64.StdEncoding.DecodeString(string(m[1]))
+	if err != nil {
+		t.Fatalf("decode html payload: %v", err)
+	}
+	return payload
 }
 
 // assertAbsent fails if needle appears in any renderer output, the DB or WAL

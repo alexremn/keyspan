@@ -63,17 +63,17 @@ type jsonResult struct {
 
 func (jsonRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error {
 	out := jsonResult{
-		Start:     toJSONNode(r.Start),
-		Cluster:   toJSONNodes(r.Cluster),
+		Start:     toJSONNode(r.Start, opts.IncludeLocations),
+		Cluster:   toJSONNodes(r.Cluster, opts.IncludeLocations),
 		Consumers: make([]jsonConsumer, 0, len(r.Consumers)),
 	}
 	for _, c := range r.Consumers {
 		out.Consumers = append(out.Consumers, jsonConsumer{
-			Node:       toJSONNode(c.Node),
+			Node:       toJSONNode(c.Node, opts.IncludeLocations),
 			Confidence: c.Confidence,
 			Band:       c.Band,
 			Chain:      toJSONEdges(c.Chain, opts.IncludeLocations),
-			Owners:     toJSONNodes(c.Owners),
+			Owners:     toJSONNodes(c.Owners, opts.IncludeLocations),
 		})
 	}
 
@@ -83,19 +83,23 @@ func (jsonRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error
 	return enc.Encode(out)
 }
 
-func toJSONNode(n graph.Node) jsonNode {
-	attrs := n.Attrs
-	if attrs == nil {
-		attrs = map[string]string{}
+func toJSONNode(n graph.Node, includeLocations bool) jsonNode {
+	attrs := map[string]string{}
+	for k, v := range n.Attrs {
+		// A finding's file and line are locations: hidden unless asked for.
+		if n.Type == graph.NodeFinding && (k == "file" || k == "line") && !includeLocations {
+			continue
+		}
+		attrs[k] = v
 	}
 	// Fingerprint is intentionally NOT projected (§10: never rendered).
 	return jsonNode{ID: n.ID, Type: n.Type, Name: n.Name, Attrs: attrs}
 }
 
-func toJSONNodes(ns []graph.Node) []jsonNode {
+func toJSONNodes(ns []graph.Node, includeLocations bool) []jsonNode {
 	out := make([]jsonNode, 0, len(ns))
 	for _, n := range ns {
-		out = append(out, toJSONNode(n))
+		out = append(out, toJSONNode(n, includeLocations))
 	}
 	return out
 }

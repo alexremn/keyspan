@@ -126,8 +126,6 @@
         "type": "finding",
         "name": "generic-api-key",
         "attrs": {
-          "file": "config/database.yml",
-          "line": "12",
           "rule": "generic-api-key",
           "tool": "gitleaks"
         }
@@ -145,7 +143,7 @@
           "provenance": {
             "rule_id": "detected_as",
             "evidence": [
-              "gitleaks rule \"generic-api-key\" at config/database.yml:12"
+              "gitleaks rule \"generic-api-key\""
             ],
             "matched_tokens": null
           }

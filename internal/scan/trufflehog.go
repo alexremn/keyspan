@@ -116,7 +116,7 @@ func (t *truffleIngester) recordToGraph(rec truffleResult, idx int) (graph.Node,
 		Confidence: 1.0,
 		Provenance: graph.Provenance{
 			RuleID:    "detected_as",
-			Evidence:  []string{fmt.Sprintf("trufflehog detector %q at %s:%d", rec.DetectorName, fs.File, fs.Line)},
+			Evidence:  []string{fmt.Sprintf("trufflehog detector %q", rec.DetectorName)},
 			Locations: []graph.Location{{File: fs.File, Line: fs.Line, Surface: "trufflehog"}},
 		},
 	}

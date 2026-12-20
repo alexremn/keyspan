@@ -25,7 +25,7 @@ type humanRenderer struct{}
 // its confidence band, its repo when the consumers span several, and a one-line
 // provenance. Locations are omitted unless opts.IncludeLocations (redaction-safe default).
 func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error {
-	if _, err := fmt.Fprintf(w, "%s\n", h.color(opts, ansiBold, r.Start.Name)); err != nil {
+	if _, err := fmt.Fprintf(w, "%s\n", h.color(opts, ansiBold, DisplayText(r.Start.Name))); err != nil {
 		return err
 	}
 	if len(r.Cluster) > 1 {
@@ -48,11 +48,11 @@ func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) e
 
 func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Options, showRepo bool) error {
 	band := h.color(opts, h.bandColor(c.Band), string(c.Band))
-	if _, err := fmt.Fprintf(w, "  ├─ %s  [%s %.2f]\n", c.Node.Name, band, c.Confidence); err != nil {
+	if _, err := fmt.Fprintf(w, "  ├─ %s  [%s %.2f]\n", DisplayText(c.Node.Name), band, c.Confidence); err != nil {
 		return err
 	}
 	if repo := c.Node.Attrs["repo"]; showRepo && repo != "" {
-		if _, err := fmt.Fprintf(w, "  │    repo: %s\n", repo); err != nil {
+		if _, err := fmt.Fprintf(w, "  │    repo: %s\n", DisplayText(repo)); err != nil {
 			return err
 		}
 	}
@@ -65,7 +65,7 @@ func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Opt
 	if len(c.Owners) > 0 {
 		names := make([]string, 0, len(c.Owners))
 		for _, o := range c.Owners {
-			names = append(names, o.Name)
+			names = append(names, DisplayText(o.Name))
 		}
 		if _, err := fmt.Fprintf(w, "  │    owners: %s\n", strings.Join(names, ", ")); err != nil {
 			return err

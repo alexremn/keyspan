@@ -93,7 +93,7 @@ func (g *gitleaksIngester) recordToGraph(rec gitleaksFinding) (graph.Node, graph
 		Confidence: 1.0,
 		Provenance: graph.Provenance{
 			RuleID:    "detected_as",
-			Evidence:  []string{fmt.Sprintf("gitleaks rule %q at %s:%d", rec.RuleID, rec.File, rec.StartLine)},
+			Evidence:  []string{fmt.Sprintf("gitleaks rule %q", rec.RuleID)},
 			Locations: []graph.Location{{File: rec.File, Line: rec.StartLine, Surface: "gitleaks"}},
 		},
 	}
