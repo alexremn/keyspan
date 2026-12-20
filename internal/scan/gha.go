@@ -5,7 +5,9 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -35,12 +37,9 @@ func (s *ghaScanner) Name() string { return ghaSurface }
 
 func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
 	wfDir := filepath.Join(root, ghaWorkflowsRelpath)
-	entries, err := os.ReadDir(wfDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil, nil
-		}
-		return nil, nil, fmt.Errorf("gha: read workflows dir: %w", err)
+	entries, ok := s.readWorkflowsDir(wfDir)
+	if !ok {
+		return nil, nil, nil
 	}
 
 	var nodes []graph.Node
@@ -71,10 +70,7 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 	}
 
 	// Fold CODEOWNERS ownership into the same gha surface result.
-	coNodes, coEdges, err := scanCodeowners(root)
-	if err != nil {
-		return nil, nil, err
-	}
+	coNodes, coEdges := scanCodeowners(root, s.opts)
 	for _, n := range coNodes {
 		addNode(n)
 	}
@@ -83,6 +79,29 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 	}
 
 	return nodes, edges, nil
+}
+
+// readWorkflowsDir lists the workflows directory without following a symlink.
+// It reports false when the directory is missing, and warns when the path is
+// not a directory or cannot be read.
+func (s *ghaScanner) readWorkflowsDir(wfDir string) ([]os.DirEntry, bool) {
+	info, err := os.Lstat(wfDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false
+	}
+	if err == nil && !info.IsDir() {
+		s.opts.warn(ghaWorkflowsRelpath, "not a directory")
+		return nil, false
+	}
+	var entries []os.DirEntry
+	if err == nil {
+		entries, err = os.ReadDir(wfDir)
+	}
+	if err != nil {
+		s.opts.warn(ghaWorkflowsRelpath, "cannot be read")
+		return nil, false
+	}
+	return entries, true
 }
 
 func isYAMLFile(name string) bool {

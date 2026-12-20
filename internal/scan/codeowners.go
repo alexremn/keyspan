@@ -29,22 +29,29 @@ type codeownersEntry struct {
 }
 
 // scanCodeowners locates the first CODEOWNERS file under root and emits Owner nodes
-// plus owned_by edges (resource pattern -> owner). Missing file is a no-op.
-func scanCodeowners(root string) ([]graph.Node, []graph.Edge, error) {
-	path, ok := findCodeowners(root)
+// plus owned_by edges (resource pattern -> owner). Missing file is a no-op; a
+// file that cannot be read or parsed is skipped with a warning.
+func scanCodeowners(root string, opts ScanOptions) ([]graph.Node, []graph.Edge) {
+	relpath, ok := findCodeowners(root, opts)
 	if !ok {
-		return nil, nil, nil
+		return nil, nil
 	}
-	content, err := os.ReadFile(path)
+	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relpath)))
 	if err != nil {
-		return nil, nil, fmt.Errorf("codeowners: read %q: %w", path, err)
+		opts.warn(relpath, "cannot be read")
+		return nil, nil
 	}
 	entries, err := parseCodeowners(content)
 	if err != nil {
-		return nil, nil, fmt.Errorf("codeowners: parse %q: %w", path, err)
+		opts.warn(relpath, "not valid CODEOWNERS")
+		return nil, nil
 	}
-	relpath := filepath.ToSlash(strings.TrimPrefix(path, filepath.Clean(root)+string(os.PathSeparator)))
+	return codeownersGraph(entries, relpath)
+}
 
+// codeownersGraph emits a resource node per pattern, an Owner node per owner and
+// an owned_by edge between them, each once.
+func codeownersGraph(entries []codeownersEntry, relpath string) ([]graph.Node, []graph.Edge) {
 	var nodes []graph.Node
 	var edges []graph.Edge
 	seenNode := map[string]bool{}
@@ -79,31 +86,44 @@ func scanCodeowners(root string) ([]graph.Node, []graph.Edge, error) {
 				continue
 			}
 			seenEdge[edgeID] = true
-			edges = append(edges, graph.Edge{
-				ID:         edgeID,
-				Src:        resourceID,
-				Dst:        ownerID,
-				Type:       graph.EdgeOwnedBy,
-				Direction:  graph.Directed,
-				Confidence: 1.0,
-				Provenance: graph.Provenance{
-					RuleID:        codeownersRuleID,
-					Evidence:      []string{fmt.Sprintf("%s owns %s", raw, entry.pattern)},
-					Locations:     []graph.Location{{File: relpath, Surface: "codeowners"}},
-					MatchedTokens: []string{entry.pattern},
-				},
-			})
+			edges = append(edges, ownedByEdge(edgeID, resourceID, ownerID, raw, entry.pattern, relpath))
 		}
 	}
-	return nodes, edges, nil
+	return nodes, edges
 }
 
-func findCodeowners(root string) (string, bool) {
+// ownedByEdge is the owned_by edge from a CODEOWNERS pattern to one owner.
+func ownedByEdge(edgeID, resourceID, ownerID, owner, pattern, relpath string) graph.Edge {
+	return graph.Edge{
+		ID:         edgeID,
+		Src:        resourceID,
+		Dst:        ownerID,
+		Type:       graph.EdgeOwnedBy,
+		Direction:  graph.Directed,
+		Confidence: 1.0,
+		Provenance: graph.Provenance{
+			RuleID:        codeownersRuleID,
+			Evidence:      []string{fmt.Sprintf("%s owns %s", owner, pattern)},
+			Locations:     []graph.Location{{File: relpath, Surface: "codeowners"}},
+			MatchedTokens: []string{pattern},
+		},
+	}
+}
+
+// findCodeowners returns the relative path of the first CODEOWNERS that is a
+// regular file. Symlinks are not followed: like any other non-regular file
+// they are skipped with a warning, and a directory is skipped silently.
+func findCodeowners(root string, opts ScanOptions) (string, bool) {
 	for _, rel := range codeownersLocations {
-		candidate := filepath.Join(root, filepath.FromSlash(rel))
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, true
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
+		switch {
+		case err != nil || info.IsDir():
+			continue
+		case !info.Mode().IsRegular():
+			opts.warn(rel, "not a regular file")
+			continue
 		}
+		return rel, true
 	}
 	return "", false
 }

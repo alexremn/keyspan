@@ -67,10 +67,7 @@ func TestCodeownersScanProducesOwnerNodesAndEdges(t *testing.T) {
 	root := "testdata/gha/repo"
 
 	// Act
-	nodes, edges, err := scanCodeowners(root)
-	if err != nil {
-		t.Fatalf("scanCodeowners() error = %v", err)
-	}
+	nodes, edges := scanCodeowners(root, ScanOptions{})
 
 	// Assert: an Owner node for @org/ci-team exists with the team-keyed id.
 	ownerID := graph.NodeID(graph.NodeOwner, "team:@org/ci-team")
@@ -108,12 +105,9 @@ func TestCodeownersScanMissingFileIsNoOp(t *testing.T) {
 	root := t.TempDir()
 
 	// Act
-	nodes, edges, err := scanCodeowners(root)
+	nodes, edges := scanCodeowners(root, ScanOptions{})
 
 	// Assert
-	if err != nil {
-		t.Fatalf("scanCodeowners() error = %v, want nil", err)
-	}
 	if len(nodes) != 0 || len(edges) != 0 {
 		t.Fatalf("expected empty result, got %d nodes / %d edges", len(nodes), len(edges))
 	}

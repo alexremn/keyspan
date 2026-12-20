@@ -246,3 +246,49 @@ func TestScanCommandSkipsSymlinksAndKeepsScanning(t *testing.T) {
 		}
 	}
 }
+
+func TestScanCommandWarnsWhenWorkflowsIsNotADirectory(t *testing.T) {
+	pod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: app\n      envFrom:\n        - secretRef:\n            name: k8s-good\n"
+	wf := "on: push\njobs:\n  b:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets.LINKED }}\n"
+	cases := map[string]func(repo string) error{
+		"plain file": func(repo string) error {
+			return os.WriteFile(filepath.Join(repo, ".github", "workflows"), []byte("x"), 0o600)
+		},
+		"symlink to a file": func(repo string) error {
+			return os.Symlink("../k8s/pod.yaml", filepath.Join(repo, ".github", "workflows"))
+		},
+		"symlink to a directory": func(repo string) error {
+			return os.Symlink("../ci", filepath.Join(repo, ".github", "workflows"))
+		},
+	}
+	for name, makeWorkflows := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			repo := t.TempDir()
+			for dir, files := range map[string]map[string]string{"k8s": {"pod.yaml": pod}, "ci": {"ci.yml": wf}, ".github": {}} {
+				if err := os.MkdirAll(filepath.Join(repo, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				for f, content := range files {
+					if err := os.WriteFile(filepath.Join(repo, dir, f), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := makeWorkflows(repo); err != nil {
+				t.Fatal(err)
+			}
+
+			// Act
+			secrets, _, stderr := runScanCmd(t, repo)
+
+			// Assert
+			if !secrets["k8s-good"] || secrets["LINKED"] {
+				t.Errorf("secrets = %v, want k8s-good and not LINKED", secrets)
+			}
+			if n := strings.Count(stderr, `keyspan: warning: ".github/workflows": not a directory`); n != 1 {
+				t.Errorf("warned %d times, want 1; stderr = %q", n, stderr)
+			}
+		})
+	}
+}
