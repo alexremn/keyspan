@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// scopeItem is one secret in `list --format json`.
+type scopeItem struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Surface   string `json:"surface"`
+	Repo      string `json:"repo"`
+	Namespace string `json:"namespace"`
+}
+
+// scopeConsumer is one consumer in `blast-radius --format json`.
+type scopeConsumer struct {
+	Node struct {
+		Name  string            `json:"name"`
+		Attrs map[string]string `json:"attrs"`
+	} `json:"node"`
+	Confidence float64 `json:"confidence"`
+}
+
+// scopeRepo writes files (path relative to the repo -> content) into a new
+// folder called name and returns its path.
+func scopeRepo(t *testing.T, name string, files map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	for rel, content := range files {
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	return dir
+}
+
+// scopeDB scans the given folders into a new DB and returns its path.
+func scopeDB(t *testing.T, roots ...string) string {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+	if err := scanInto(t, dbPath, append([]string{"scan"}, roots...)...); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	return dbPath
+}
+
+// scopeJSON runs keyspan with --format json and decodes its output into v.
+func scopeJSON(t *testing.T, dbPath string, v any, args ...string) {
+	t.Helper()
+	t.Cleanup(func() { flagDB, flagFormat, flagMinConfidence = "./keyspan.db", "human", 0.50 })
+	root := newRootCmd()
+	out := &bytes.Buffer{}
+	root.SetOut(out)
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs(append([]string{"--db", dbPath, "--format", "json"}, args...))
+	if err := executeRoot(root); err != nil {
+		t.Fatalf("keyspan %v: %v", args, err)
+	}
+	if err := json.Unmarshal(out.Bytes(), v); err != nil {
+		t.Fatalf("decode %v output: %v\n%s", args, err, out)
+	}
+}
+
+// scopeSecrets lists the secrets called name.
+func scopeSecrets(t *testing.T, dbPath, name string) []scopeItem {
+	t.Helper()
+	var all, out []scopeItem
+	scopeJSON(t, dbPath, &all, "list")
+	for _, it := range all {
+		if it.Name == name {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// scopeSecretID returns the id of the one secret called name that match accepts.
+func scopeSecretID(t *testing.T, dbPath, name string, match func(scopeItem) bool) string {
+	t.Helper()
+	var ids []string
+	for _, it := range scopeSecrets(t, dbPath, name) {
+		if match(it) {
+			ids = append(ids, it.ID)
+		}
+	}
+	if len(ids) != 1 {
+		t.Fatalf("secrets called %q that match = %v, want one", name, ids)
+	}
+	return ids[0]
+}
+
+// scopeConsumers returns the consumers of a secret id at a min confidence.
+func scopeConsumers(t *testing.T, dbPath, id, minConfidence string) []scopeConsumer {
+	t.Helper()
+	var res struct {
+		Consumers []scopeConsumer `json:"consumers"`
+	}
+	scopeJSON(t, dbPath, &res, "--min-confidence", minConfidence, "blast-radius", "id:"+id)
+	return res.Consumers
+}
+
+func deploymentIn(ns, secret string) string {
+	return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: " + ns +
+		"\nspec:\n  template:\n    spec:\n      containers:\n        - name: api\n          env:\n" +
+		"            - name: PW\n              valueFrom:\n                secretKeyRef:\n" +
+		"                  name: " + secret + "\n                  key: pw\n"
+}
+
+func workflowUsing(secret string) string {
+	return "on: push\njobs:\n  build:\n    runs-on: x\n    steps:\n      - name: deploy\n" +
+		"        run: echo ${{ secrets." + secret + " }}\n"
+}
+
+func externalSecret(name, ns, storeKind, storeName string) string {
+	return "apiVersion: external-secrets.io/v1beta1\nkind: ExternalSecret\nmetadata:\n  name: " + name +
+		"\n  namespace: " + ns + "\nspec:\n  secretStoreRef:\n    kind: " + storeKind + "\n    name: " + storeName +
+		"\n  target:\n    name: db-password\n  data:\n    - secretKey: pw\n      remoteRef:\n        key: prod/db\n"
+}
+
+func TestSameSecretNameInTwoNamespacesIsNotMerged(t *testing.T) {
+	// Arrange
+	db := scopeDB(t, scopeRepo(t, "shop", map[string]string{
+		"k8s/prod.yaml":    deploymentIn("prod", "db-password"),
+		"k8s/staging.yaml": deploymentIn("staging", "db-password"),
+	}))
+	prod := scopeSecretID(t, db, "db-password", func(it scopeItem) bool { return it.Namespace == "prod" })
+
+	// Act
+	consumers := scopeConsumers(t, db, prod, "0.50")
+
+	// Assert
+	got := map[string]float64{}
+	for _, c := range consumers {
+		got[c.Node.Name] = c.Confidence
+	}
+	if len(consumers) != 2 || got["prod/Deployment/api [api]"] != 1.00 || got["staging/Deployment/api [api]"] != 0.55 {
+		t.Errorf("consumers = %v, want prod 1.00 and staging 0.55", got)
+	}
+}
+
+func TestSameWorkflowPathInTwoReposKeepsBothConsumers(t *testing.T) {
+	// Arrange
+	wf := map[string]string{".github/workflows/ci.yml": workflowUsing("TOKEN")}
+	db := scopeDB(t, scopeRepo(t, "shop", wf), scopeRepo(t, "billing", wf))
+	shop := scopeSecretID(t, db, "TOKEN", func(it scopeItem) bool { return it.Repo == "shop" })
+
+	// Act
+	consumers := scopeConsumers(t, db, shop, "0.50")
+
+	// Assert
+	got := map[string]float64{}
+	for _, c := range consumers {
+		got[c.Node.Attrs["repo"]] = c.Confidence
+	}
+	if len(consumers) != 2 || got["shop"] != 1.00 || got["billing"] != 0.55 {
+		t.Errorf("consumers by repo = %v (%d consumers), want shop 1.00 and billing 0.55", got, len(consumers))
+	}
+}
+
+func TestManifestWithoutNamespaceIsNotMergedAcrossRepos(t *testing.T) {
+	// Arrange
+	secret := map[string]string{"secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: creds\n"}
+
+	// Act
+	db := scopeDB(t, scopeRepo(t, "shop", secret), scopeRepo(t, "billing", secret))
+
+	// Assert: one node per repo, each with an empty namespace.
+	got := map[string]scopeItem{}
+	for _, it := range scopeSecrets(t, db, "creds") {
+		got[it.Repo] = it
+	}
+	for _, repo := range []string{"shop", "billing"} {
+		if it, ok := got[repo]; !ok || it.Surface != "k8s" || it.Namespace != "" {
+			t.Errorf("repo %s: secret = %+v, want a k8s secret with no namespace", repo, it)
+		}
+	}
+	if len(got) != 2 {
+		t.Errorf("secrets = %v, want two", got)
+	}
+}
+
+func TestSameBackendKeyInTwoStoresIsNotMerged(t *testing.T) {
+	tests := []struct {
+		name      string
+		manifests []string
+		want      int
+	}{
+		{"two cluster stores", []string{
+			externalSecret("a", "prod", "ClusterSecretStore", "aws"),
+			externalSecret("b", "prod", "ClusterSecretStore", "vault"),
+		}, 2},
+		{"one store name in two namespaces", []string{
+			externalSecret("a", "prod", "SecretStore", "aws"),
+			externalSecret("b", "staging", "SecretStore", "aws"),
+		}, 2},
+		{"one cluster store from two namespaces", []string{
+			externalSecret("a", "prod", "ClusterSecretStore", "aws"),
+			externalSecret("b", "staging", "ClusterSecretStore", "aws"),
+		}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			files := map[string]string{}
+			for i, m := range tt.manifests {
+				files[filepath.Join("k8s", string(rune('a'+i))+".yaml")] = m
+			}
+
+			// Act
+			db := scopeDB(t, scopeRepo(t, "shop", files))
+
+			// Assert
+			if got := scopeSecrets(t, db, "prod/db"); len(got) != tt.want {
+				t.Errorf("backend secrets = %+v, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReferenceChainLinksBackendKeyToWorkload(t *testing.T) {
+	// Arrange
+	db := scopeDB(t, scopeRepo(t, "shop", map[string]string{
+		"k8s/deploy.yaml": deploymentIn("prod", "db-password"),
+		"k8s/es.yaml":     externalSecret("db", "prod", "ClusterSecretStore", "aws"),
+	}))
+	backend := scopeSecretID(t, db, "prod/db", func(scopeItem) bool { return true })
+
+	// Act
+	consumers := scopeConsumers(t, db, backend, "0.50")
+
+	// Assert
+	for _, c := range consumers {
+		if c.Node.Name == "prod/Deployment/api [api]" {
+			if c.Confidence != 0.90 {
+				t.Errorf("workload confidence = %v, want 0.90", c.Confidence)
+			}
+			return
+		}
+	}
+	t.Errorf("consumers = %+v, want the prod workload", consumers)
+}
+
+func TestGitHubAndKubernetesSecretsLinkOnlyByName(t *testing.T) {
+	tests := []struct {
+		name          string
+		k8sSecret     string
+		minConfidence string
+		want          map[string]float64
+	}{
+		{"same name links at 0.55", "db_password", "0.50", map[string]float64{"gha": 1.00, "k8s": 0.55}},
+		{"link dropped above 0.55", "db_password", "0.56", map[string]float64{"gha": 1.00}},
+		{"different names do not link", "api-token", "0.50", map[string]float64{"gha": 1.00}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			db := scopeDB(t, scopeRepo(t, "shop", map[string]string{
+				".github/workflows/ci.yml": workflowUsing("db_password"),
+				"k8s/deploy.yaml":          deploymentIn("prod", tt.k8sSecret),
+			}))
+			gha := scopeSecretID(t, db, "db_password", func(it scopeItem) bool { return it.Surface == "gha" })
+
+			// Act
+			consumers := scopeConsumers(t, db, gha, tt.minConfidence)
+
+			// Assert
+			got := map[string]float64{}
+			for _, c := range consumers {
+				got[c.Node.Attrs["surface"]] = c.Confidence
+			}
+			if len(got) != len(tt.want) || len(consumers) != len(tt.want) {
+				t.Fatalf("consumers by surface = %v, want %v", got, tt.want)
+			}
+			for surface, conf := range tt.want {
+				if got[surface] != conf {
+					t.Errorf("%s consumer confidence = %v, want %v", surface, got[surface], conf)
+				}
+			}
+		})
+	}
+}

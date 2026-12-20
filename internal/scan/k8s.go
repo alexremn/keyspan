@@ -154,17 +154,21 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 	ns := metaNamespace(doc)
 	name := metaName(doc)
 	spec := podSpec(doc, kind)
-	if spec == nil {
-		return nil, nil
-	}
 	containers := podContainers(doc, kind)
-	if len(containers) == 0 {
+	if spec == nil || len(containers) == 0 {
 		return nil, nil
 	}
 
 	loc := graph.Location{File: rel, Surface: "k8s"}
 	var nodes []graph.Node
 	var edges []graph.Edge
+	link := func(consumerID string, secretNames []string, et graph.EdgeType, ev string) {
+		for _, secretName := range secretNames {
+			sn := s.secretNode(ns, secretName)
+			nodes = append(nodes, sn)
+			edges = append(edges, k8sEdge(consumerID, sn.ID, et, ev, secretName, loc))
+		}
+	}
 
 	// Pod-level secret references (imagePullSecrets, volumes) attach to the first
 	// container so they always have a valid Consumer source.
@@ -177,35 +181,13 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 		if i == 0 {
 			firstConsumerID = consumer.ID
 		}
-
-		// env[].valueFrom.secretKeyRef → injects
-		for _, secretName := range envSecretKeyRefs(c) {
-			sn, edge := s.secretEdge(consumer.ID, secretName, graph.EdgeInjects, "secretKeyRef", loc)
-			nodes = append(nodes, sn)
-			edges = append(edges, edge)
-		}
-		// envFrom[].secretRef → injects
-		for _, secretName := range envFromSecretRefs(c) {
-			sn, edge := s.secretEdge(consumer.ID, secretName, graph.EdgeInjects, "envFrom.secretRef", loc)
-			nodes = append(nodes, sn)
-			edges = append(edges, edge)
-		}
+		link(consumer.ID, envSecretKeyRefs(c), graph.EdgeInjects, "secretKeyRef")       // env[].valueFrom.secretKeyRef
+		link(consumer.ID, envFromSecretRefs(c), graph.EdgeInjects, "envFrom.secretRef") // envFrom[].secretRef
 	}
+	link(firstConsumerID, volumeSecrets(spec), graph.EdgeMounts, "volume.secret")     // volumes[].secret.secretName
+	link(firstConsumerID, imagePullSecrets(spec), graph.EdgePulls, "imagePullSecret") // imagePullSecrets[].name, lower signal
 
-	// volumes[].secret.secretName → mounts (pod-level)
-	for _, secretName := range volumeSecrets(spec) {
-		sn, edge := s.secretEdge(firstConsumerID, secretName, graph.EdgeMounts, "volume.secret", loc)
-		nodes = append(nodes, sn)
-		edges = append(edges, edge)
-	}
-	// imagePullSecrets[].name → pulls (pod-level, lower signal)
-	for _, secretName := range imagePullSecrets(spec) {
-		sn, edge := s.secretEdge(firstConsumerID, secretName, graph.EdgePulls, "imagePullSecret", loc)
-		nodes = append(nodes, sn)
-		edges = append(edges, edge)
-	}
-
-	if firstConsumerID != "" {
+	if ns != "" {
 		owner, oe := ownerEdge(firstConsumerID, ns)
 		nodes = append(nodes, owner)
 		edges = append(edges, oe)
@@ -215,7 +197,7 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 }
 
 func (s *k8sScanner) consumerNode(ns, kind, name, container string) graph.Node {
-	canonicalKey := fmt.Sprintf("k8s:%s/%s/%s#%s", ns, kind, name, container)
+	canonicalKey := fmt.Sprintf("k8s:%s/%s/%s/%s#%s", s.opts.Repo, ns, kind, name, container)
 	return graph.Node{
 		ID:   graph.NodeID(graph.NodeConsumer, canonicalKey),
 		Type: graph.NodeConsumer,
@@ -225,18 +207,18 @@ func (s *k8sScanner) consumerNode(ns, kind, name, container string) graph.Node {
 			"kind":      kind,
 			"namespace": ns,
 			"container": container,
+			"repo":      s.opts.Repo,
 		},
 	}
 }
 
-// secretEdge builds the name-keyed Secret node and a structural edge
-// Consumer → Secret (directed, confidence 1.0) of the given type.
-func (s *k8sScanner) secretEdge(consumerID, secretName string, et graph.EdgeType, ev string, loc graph.Location) (graph.Node, graph.Edge) {
-	sn, sid := secretNodeByName(secretName)
-	edge := graph.Edge{
-		ID:         graph.EdgeID(consumerID, sid, et),
-		Src:        consumerID,
-		Dst:        sid,
+// k8sEdge is a structural edge src -> dst (directed, confidence 1.0) of type
+// et, found at loc through the evidence ev and the token.
+func k8sEdge(src, dst string, et graph.EdgeType, ev, token string, loc graph.Location) graph.Edge {
+	return graph.Edge{
+		ID:         graph.EdgeID(src, dst, et),
+		Src:        src,
+		Dst:        dst,
 		Type:       et,
 		Direction:  graph.Directed,
 		Confidence: 1.0,
@@ -244,10 +226,9 @@ func (s *k8sScanner) secretEdge(consumerID, secretName string, et graph.EdgeType
 			RuleID:        string(et),
 			Evidence:      []string{ev},
 			Locations:     []graph.Location{loc},
-			MatchedTokens: []string{secretName},
+			MatchedTokens: []string{token},
 		},
 	}
-	return sn, edge
 }
 
 // ownerEdge builds the namespace Owner node and a consumer → owner owned_by
@@ -349,7 +330,7 @@ func (s *k8sScanner) scanSecret(doc map[string]any, _ string) ([]graph.Node, []g
 	if name == "" {
 		return nil, nil
 	}
-	node, _ := secretNodeByName(name)
+	node := s.secretNode(metaNamespace(doc), name)
 
 	// KEY NAMES ONLY by default: never decode data:/stringData:. Only when
 	// FingerprintInline is set do we read values, hash them, and discard the raw.
@@ -390,22 +371,37 @@ func (s *k8sScanner) fingerprintInlineSecret(doc map[string]any) string {
 	return ""
 }
 
-// secretNodeByStoreKey builds a Secret node keyed `store:<backend-key>` so an
-// AWS/Vault scanner can attach to the same identity in v1.1 (§5.3).
-func secretNodeByStoreKey(key string) (graph.Node, string) {
-	canonicalKey := "store:" + normalize.IdentityName(key)
-	id := graph.NodeID(graph.NodeSecret, canonicalKey)
+// storeSecretNode builds the Secret node for a backend key in the secret store
+// that scope names, keyed store:<repo>/<scope>/<key>, so an AWS/Vault scanner
+// can attach to the same identity in v1.1 (§5.3).
+func (s *k8sScanner) storeSecretNode(scope, key string) graph.Node {
+	canonicalKey := "store:" + s.opts.Repo + "/" + scope + "/" + normalize.IdentityName(key)
 	return graph.Node{
-		ID:    id,
+		ID:    graph.NodeID(graph.NodeSecret, canonicalKey),
 		Type:  graph.NodeSecret,
 		Name:  key,
-		Attrs: map[string]string{"backend_key": key},
-	}, id
+		Attrs: map[string]string{"backend_key": key, "repo": s.opts.Repo, "surface": "store"},
+	}
+}
+
+// storeScope names the secret store an ExternalSecret reads from:
+// <kind>/<name>, or <kind>/<ns>/<name> for a namespaced SecretStore. An empty
+// kind is a SecretStore, as in ESO.
+func storeScope(spec map[string]any, ns string) string {
+	ref, _ := spec["secretStoreRef"].(map[string]any)
+	kind, _ := ref["kind"].(string)
+	name, _ := ref["name"].(string)
+	if kind == "" {
+		kind = "SecretStore"
+	}
+	if kind == "SecretStore" {
+		return kind + "/" + ns + "/" + name
+	}
+	return kind + "/" + name
 }
 
 func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph.Node, []graph.Edge) {
 	ns := metaNamespace(doc)
-	name := metaName(doc)
 	spec, _ := doc["spec"].(map[string]any)
 	if spec == nil {
 		return nil, nil
@@ -418,72 +414,51 @@ func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph
 	}
 
 	remoteKeys := externalSecretRemoteKeys(spec)
+	consumer := s.externalSecretConsumer(ns, metaName(doc), targetName, remoteKeys)
 
-	canonicalKey := fmt.Sprintf("k8s:%s/ExternalSecret/%s", ns, name)
-	consumer := graph.Node{
-		ID:   graph.NodeID(graph.NodeConsumer, canonicalKey),
-		Type: graph.NodeConsumer,
-		Name: fmt.Sprintf("%s/ExternalSecret/%s", ns, name),
-		Attrs: map[string]string{
-			"surface":         "k8s",
-			"kind":            "ExternalSecret",
-			"namespace":       ns,
-			"target":          targetName,
-			"remote_ref_keys": strings.Join(remoteKeys, ","),
-		},
-	}
-
-	// Pivot: the materialized k8s Secret, keyed by target.name — the SAME key a
-	// workload's injects/mounts edge resolves to (§6 reference-chain).
-	pivot, pivotID := secretNodeByName(targetName)
+	// Pivot: the materialized k8s Secret, keyed by target.name in the same
+	// namespace — the SAME key a workload's injects/mounts edge resolves to (§6 reference-chain).
+	pivot := s.secretNode(ns, targetName)
 	loc := graph.Location{File: rel, Surface: "k8s"}
-	syncEdge := graph.Edge{
-		ID:         graph.EdgeID(consumer.ID, pivotID, graph.EdgeSyncs),
-		Src:        consumer.ID,
-		Dst:        pivotID,
-		Type:       graph.EdgeSyncs,
-		Direction:  graph.Directed,
-		Confidence: 1.0,
-		Provenance: graph.Provenance{
-			RuleID:        string(graph.EdgeSyncs),
-			Evidence:      []string{"spec.target.name"},
-			Locations:     []graph.Location{loc},
-			MatchedTokens: []string{targetName},
-		},
-	}
-
 	nodes := []graph.Node{consumer, pivot}
-	edges := []graph.Edge{syncEdge}
+	edges := []graph.Edge{k8sEdge(consumer.ID, pivot.ID, graph.EdgeSyncs, "spec.target.name", targetName, loc)}
 
 	// Store-keyed backend node per remoteRef key + a references edge
 	// ExternalSecret -> store:<key>. This edge is what the reference-chain rule
 	// (§6) pivots on: store:<key> <-references- ExternalSecret -syncs-> pivot k8s
 	// Secret <-injects/mounts- workload. Without it the 0.90 rule is dead against
 	// real scan output (it would only fire on hand-built test graphs).
+	scope := storeScope(spec, ns)
 	for _, k := range remoteKeys {
-		sn, snID := secretNodeByStoreKey(k)
+		sn := s.storeSecretNode(scope, k)
 		nodes = append(nodes, sn)
-		edges = append(edges, graph.Edge{
-			ID:         graph.EdgeID(consumer.ID, snID, graph.EdgeReferences),
-			Src:        consumer.ID,
-			Dst:        snID,
-			Type:       graph.EdgeReferences,
-			Direction:  graph.Directed,
-			Confidence: 1.0,
-			Provenance: graph.Provenance{
-				RuleID:        string(graph.EdgeReferences),
-				Evidence:      []string{"spec.data[].remoteRef.key"},
-				Locations:     []graph.Location{loc},
-				MatchedTokens: []string{k},
-			},
-		})
+		edges = append(edges, k8sEdge(consumer.ID, sn.ID, graph.EdgeReferences, "spec.data[].remoteRef.key", k, loc))
 	}
 
-	owner, oe := ownerEdge(consumer.ID, ns)
-	nodes = append(nodes, owner)
-	edges = append(edges, oe)
+	if ns != "" {
+		owner, oe := ownerEdge(consumer.ID, ns)
+		nodes = append(nodes, owner)
+		edges = append(edges, oe)
+	}
 
 	return nodes, edges
+}
+
+// externalSecretConsumer builds the consumer node of an ExternalSecret.
+func (s *k8sScanner) externalSecretConsumer(ns, name, target string, remoteKeys []string) graph.Node {
+	return graph.Node{
+		ID:   graph.NodeID(graph.NodeConsumer, fmt.Sprintf("k8s:%s/%s/ExternalSecret/%s", s.opts.Repo, ns, name)),
+		Type: graph.NodeConsumer,
+		Name: fmt.Sprintf("%s/ExternalSecret/%s", ns, name),
+		Attrs: map[string]string{
+			"surface":         "k8s",
+			"kind":            "ExternalSecret",
+			"namespace":       ns,
+			"target":          target,
+			"remote_ref_keys": strings.Join(remoteKeys, ","),
+			"repo":            s.opts.Repo,
+		},
+	}
 }
 
 // externalSecretRemoteKeys collects backend keys from spec.data[].remoteRef.key
@@ -536,26 +511,23 @@ func metaName(doc map[string]any) string {
 	return name
 }
 
-// metaNamespace extracts metadata.namespace, defaulting to "default".
+// metaNamespace extracts metadata.namespace; "" if absent. The namespace a
+// manifest without one lands in is decided at apply time, so none is assumed.
 func metaNamespace(doc map[string]any) string {
 	meta, _ := doc["metadata"].(map[string]any)
 	ns, _ := meta["namespace"].(string)
-	if ns == "" {
-		return "default"
-	}
 	return ns
 }
 
-// secretNodeByName builds a Secret node keyed by its identity-canonical k8s
-// secret name (§4.1: name-keyed Secret). Returns the node and its id.
-func secretNodeByName(name string) (graph.Node, string) {
-	canonical := normalize.IdentityName(name)
-	id := graph.NodeID(graph.NodeSecret, canonical)
+// secretNode builds the Secret node of the k8s Secret called name in namespace
+// ns, keyed k8s:<repo>/<ns>/<identity-canonical name>.
+func (s *k8sScanner) secretNode(ns, name string) graph.Node {
 	return graph.Node{
-		ID:   id,
-		Type: graph.NodeSecret,
-		Name: name,
-	}, id
+		ID:    graph.NodeID(graph.NodeSecret, fmt.Sprintf("k8s:%s/%s/%s", s.opts.Repo, ns, normalize.IdentityName(name))),
+		Type:  graph.NodeSecret,
+		Name:  name,
+		Attrs: map[string]string{"repo": s.opts.Repo, "surface": "k8s", "namespace": ns},
+	}
 }
 
 // podContainers returns the container maps for a workload, navigating the

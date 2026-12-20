@@ -146,9 +146,9 @@ func (s *ghaScanner) scanWorkflowFile(
 	}
 
 	if refs := secretRefs(without(wf, "on", "jobs")); len(refs) > 0 {
-		consumerID := addGHAConsumer("gha:"+relpath, map[string]string{"file": relpath}, addNode)
+		consumerID := s.addConsumer(relpath, map[string]string{"file": relpath}, addNode)
 		for _, secretName := range refs {
-			emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
+			s.emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
 		}
 	}
 
@@ -171,11 +171,11 @@ func (s *ghaScanner) scanJob(
 		s.opts.warn(relpath, "passes every secret to another repository's workflow")
 	}
 
-	jobKey := fmt.Sprintf("gha:%s#%s", relpath, jobName)
+	jobRef := relpath + "#" + jobName
 	if refs := secretRefs(without(job, "steps")); len(refs) > 0 {
-		consumerID := addGHAConsumer(jobKey, map[string]string{"file": relpath, "job": jobName}, addNode)
+		consumerID := s.addConsumer(jobRef, map[string]string{"file": relpath, "job": jobName}, addNode)
 		for _, secretName := range refs {
-			emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
+			s.emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
 		}
 	}
 
@@ -184,16 +184,16 @@ func (s *ghaScanner) scanJob(
 	for idx, rawStep := range steps {
 		step := asMap(rawStep)
 		stepName := stepLabel(step, idx)
-		consumerID := addGHAConsumer(jobKey+"."+stepName,
+		consumerID := s.addConsumer(jobRef+"."+stepName,
 			map[string]string{"file": relpath, "job": jobName, "step": stepName}, addNode)
 
 		// Indirect references go first: both rules give the same edge ID and the
 		// first one wins, so a secret read through env.KEY keeps that evidence.
 		for _, secretName := range envRefs(step, mergeEnv(jobEnv, envSecrets(step["env"]))) {
-			emitSecretReference(consumerID, secretName, relpath, ghaEnvIndirectRuleID, addNode, addEdge)
+			s.emitSecretReference(consumerID, secretName, relpath, ghaEnvIndirectRuleID, addNode, addEdge)
 		}
 		for _, secretName := range secretRefs(step) {
-			emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
+			s.emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
 		}
 	}
 }
@@ -235,26 +235,28 @@ func without(m map[string]any, keys ...string) map[string]any {
 	return out
 }
 
-// addGHAConsumer adds a consumer node named key and returns its ID.
-func addGHAConsumer(key string, attrs map[string]string, addNode func(graph.Node)) string {
+// addConsumer adds the consumer at ref, <path>[#<job>[.<step>]], keyed by the
+// repo and named gha:<ref>, and returns its ID.
+func (s *ghaScanner) addConsumer(ref string, attrs map[string]string, addNode func(graph.Node)) string {
 	attrs["surface"] = ghaSurface
-	id := graph.NodeID(graph.NodeConsumer, key)
-	addNode(graph.Node{ID: id, Type: graph.NodeConsumer, Name: key, Attrs: attrs})
+	attrs["repo"] = s.opts.Repo
+	id := graph.NodeID(graph.NodeConsumer, "gha:"+s.opts.Repo+"/"+ref)
+	addNode(graph.Node{ID: id, Type: graph.NodeConsumer, Name: "gha:" + ref, Attrs: attrs})
 	return id
 }
 
-func emitSecretReference(
+// emitSecretReference adds the repo's GitHub secret and an edge to it from the consumer.
+func (s *ghaScanner) emitSecretReference(
 	consumerID, secretRawName, relpath, ruleID string,
 	addNode func(graph.Node),
 	addEdge func(graph.Edge),
 ) {
-	canonical := normalize.IdentityName(secretRawName)
-	secretID := graph.NodeID(graph.NodeSecret, canonical)
+	secretID := graph.NodeID(graph.NodeSecret, "gha:"+s.opts.Repo+"/"+normalize.IdentityName(secretRawName))
 	addNode(graph.Node{
 		ID:    secretID,
 		Type:  graph.NodeSecret,
 		Name:  secretRawName,
-		Attrs: map[string]string{},
+		Attrs: map[string]string{"repo": s.opts.Repo, "surface": ghaSurface},
 	})
 	edgeID := graph.EdgeID(consumerID, secretID, graph.EdgeReferences)
 	var evidence string

@@ -22,8 +22,8 @@ const (
 type humanRenderer struct{}
 
 // Render writes an indented tree: the start identity, then each consumer with
-// its confidence band and a one-line provenance. Locations are omitted unless
-// opts.IncludeLocations (redaction-safe default).
+// its confidence band, its repo when the consumers span several, and a one-line
+// provenance. Locations are omitted unless opts.IncludeLocations (redaction-safe default).
 func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error {
 	if _, err := fmt.Fprintf(w, "%s\n", h.color(opts, ansiBold, r.Start.Name)); err != nil {
 		return err
@@ -37,18 +37,24 @@ func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) e
 		_, err := fmt.Fprintln(w, "  (no consumers)")
 		return err
 	}
+	showRepo := spansRepos(r.Consumers)
 	for _, c := range r.Consumers {
-		if err := h.writeConsumer(w, c, opts); err != nil {
+		if err := h.writeConsumer(w, c, opts, showRepo); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Options) error {
+func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Options, showRepo bool) error {
 	band := h.color(opts, h.bandColor(c.Band), string(c.Band))
 	if _, err := fmt.Fprintf(w, "  ├─ %s  [%s %.2f]\n", c.Node.Name, band, c.Confidence); err != nil {
 		return err
+	}
+	if repo := c.Node.Attrs["repo"]; showRepo && repo != "" {
+		if _, err := fmt.Fprintf(w, "  │    repo: %s\n", repo); err != nil {
+			return err
+		}
 	}
 	for _, e := range c.Chain {
 		line := h.provenanceLine(e, opts)
@@ -66,6 +72,17 @@ func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Opt
 		}
 	}
 	return nil
+}
+
+// spansRepos reports whether the consumers come from more than one repo.
+func spansRepos(consumers []graph.ConsumerHit) bool {
+	repos := map[string]bool{}
+	for _, c := range consumers {
+		if repo := c.Node.Attrs["repo"]; repo != "" {
+			repos[repo] = true
+		}
+	}
+	return len(repos) > 1
 }
 
 // provenanceLine is the one-line "why": ruleID, joined evidence, and (only when

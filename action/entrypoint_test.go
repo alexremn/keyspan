@@ -107,6 +107,7 @@ func runEntrypoint(t *testing.T, pr prRepo, env map[string]string) result {
 		"KEYSPAN_BIN":               keyspanBin,
 		"KEYSPAN_DB":                filepath.Join(tmp, "keyspan.db"),
 		"KEYSPAN_PATH":              ".",
+		"KEYSPAN_NAME":              "o/r",
 		"KEYSPAN_MIN_CONFIDENCE":    "0.50",
 		"KEYSPAN_REVEAL_NAMES":      "false",
 		"KEYSPAN_INCLUDE_LOCATIONS": "false",
@@ -121,7 +122,7 @@ func runEntrypoint(t *testing.T, pr prRepo, env map[string]string) result {
 			delete(vars, k)
 		}
 	}
-	scan := exec.Command(vars["KEYSPAN_BIN"], "--db", vars["KEYSPAN_DB"], "scan", vars["KEYSPAN_PATH"])
+	scan := exec.Command(vars["KEYSPAN_BIN"], "--db", vars["KEYSPAN_DB"], "scan", "--name", vars["KEYSPAN_NAME"], vars["KEYSPAN_PATH"])
 	scan.Dir = pr.dir
 	if out, err := scan.CombinedOutput(); err != nil {
 		t.Fatalf("scan: %v\n%s", err, out)
