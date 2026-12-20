@@ -6,9 +6,10 @@ package scan
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/alexremn/keyspan/internal/graph"
@@ -28,15 +29,15 @@ type codeownersEntry struct {
 	owners  []string
 }
 
-// scanCodeowners locates the first CODEOWNERS file under root and emits Owner nodes
+// scanCodeowners locates the first CODEOWNERS file in r and emits Owner nodes
 // plus owned_by edges (resource pattern -> owner). Missing file is a no-op; a
 // file that cannot be read or parsed is skipped with a warning.
-func scanCodeowners(root string, opts ScanOptions) ([]graph.Node, []graph.Edge) {
-	relpath, ok := findCodeowners(root, opts)
+func scanCodeowners(r *os.Root, opts ScanOptions) ([]graph.Node, []graph.Edge) {
+	relpath, ok := findCodeowners(r, opts)
 	if !ok {
 		return nil, nil
 	}
-	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relpath)))
+	content, err := r.ReadFile(relpath)
 	if err != nil {
 		opts.warn(relpath, "cannot be read")
 		return nil, nil
@@ -110,14 +111,20 @@ func ownedByEdge(edgeID, resourceID, ownerID, owner, pattern, relpath string) gr
 	}
 }
 
-// findCodeowners returns the relative path of the first CODEOWNERS that is a
-// regular file. Symlinks are not followed: like any other non-regular file
-// they are skipped with a warning, and a directory is skipped silently.
-func findCodeowners(root string, opts ScanOptions) (string, bool) {
+// findCodeowners returns the relative path of the first CODEOWNERS in r that is
+// a regular file. A symlink at the last element is not followed: like any other
+// non-regular file it is skipped with a warning. A path that leads outside r
+// warns that it cannot be read; a missing file or a directory is skipped silently.
+func findCodeowners(r *os.Root, opts ScanOptions) (string, bool) {
 	for _, rel := range codeownersLocations {
-		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
+		info, err := r.Lstat(rel)
 		switch {
-		case err != nil || info.IsDir():
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			opts.warn(rel, "cannot be read")
+			continue
+		case info.IsDir():
 			continue
 		case !info.Mode().IsRegular():
 			opts.warn(rel, "not a regular file")
