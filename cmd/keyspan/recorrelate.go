@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/alexremn/keyspan/internal/correlate"
+	"github.com/alexremn/keyspan/internal/graph"
 	"github.com/alexremn/keyspan/internal/store"
 )
 
@@ -27,23 +28,24 @@ func newRecorrelateCmd() *cobra.Command {
 			}
 			defer s.Close()
 
-			g, err := s.LoadGraph()
-			if err != nil {
-				return fmt.Errorf("load graph: %w", err)
-			}
-
 			runID, err := s.BeginRun("recorrelate", nil)
 			if err != nil {
 				return fmt.Errorf("begin run: %w", err)
 			}
 
-			edges := correlate.Correlate(g, correlate.Options{AggressiveNames: flagAggressiveNames})
-			if err := s.ReplaceCorrelations(runID, edges); err != nil {
+			corr, err := s.ReplaceSources(runID, nil, correlateAll)
+			if err != nil {
 				return fmt.Errorf("replace correlations: %w", err)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "recorrelated: %d correlates edges\n", len(edges))
+			fmt.Fprintf(cmd.OutOrStdout(), "recorrelated: %d correlates edges\n", corr)
 			return nil
 		},
 	}
+}
+
+// correlateAll computes the correlates edges of g with the current
+// --aggressive-names setting.
+func correlateAll(g *graph.Graph) []graph.Edge {
+	return correlate.Correlate(g, correlate.Options{AggressiveNames: flagAggressiveNames})
 }

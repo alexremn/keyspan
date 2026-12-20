@@ -33,7 +33,7 @@ func exitCodeFor(err error) int {
 		return exitNoMatch
 	case errors.Is(err, errMultiMatch):
 		return exitUsage
-	case errors.Is(err, errUsage):
+	case errors.Is(err, errUsage), errors.Is(err, store.ErrLabelTaken):
 		return exitUsage
 	default:
 		return exitRuntime
