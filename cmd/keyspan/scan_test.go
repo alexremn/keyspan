@@ -292,3 +292,136 @@ func TestScanCommandWarnsWhenWorkflowsIsNotADirectory(t *testing.T) {
 		})
 	}
 }
+
+// scanInto runs `keyspan --db dbPath args...` and returns its error.
+func scanInto(t *testing.T, dbPath string, args ...string) error {
+	t.Helper()
+	t.Cleanup(func() { flagDB = "./keyspan.db" })
+	root := newRootCmd()
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs(append([]string{"--db", dbPath}, args...))
+	return executeRoot(root)
+}
+
+func TestScanRemovesDeletedFiles(t *testing.T) {
+	// Arrange: a repo with a workflow and a k8s manifest, scanned once.
+	repo := writeScanFixtureRepo(t)
+	pod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: app\n      envFrom:\n        - secretRef:\n            name: k8s-good\n"
+	manifest := filepath.Join(repo, "pod.yaml")
+	if err := os.WriteFile(manifest, []byte(pod), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+	if err := scanInto(t, dbPath, "scan", repo); err != nil {
+		t.Fatalf("first scan: %v", err)
+	}
+
+	// Act: delete the manifest and scan again.
+	if err := os.Remove(manifest); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if err := scanInto(t, dbPath, "scan", repo); err != nil {
+		t.Fatalf("second scan: %v", err)
+	}
+
+	// Assert
+	if err := scanInto(t, dbPath, "blast-radius", "name:k8s-good"); exitCodeFor(err) != exitNoMatch {
+		t.Errorf("blast-radius k8s-good: err = %v, want exit 3", err)
+	}
+	if err := scanInto(t, dbPath, "blast-radius", "name:DEPLOY_TOKEN"); err != nil {
+		t.Errorf("blast-radius DEPLOY_TOKEN: %v, want the workflow's secret kept", err)
+	}
+}
+
+func TestScanNamesRepoAfterFolder(t *testing.T) {
+	t.Run("dot is named after the folder", func(t *testing.T) {
+		shop := filepath.Join(writeScanFixtureRepo(t), "shop")
+		if err := os.Mkdir(shop, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+		t.Chdir(shop)
+
+		if err := scanInto(t, dbPath, "scan", "."); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+
+		st, err := store.Open(dbPath)
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		defer st.Close()
+		if key, err := st.SourceKey("shop"); err != nil || !strings.HasSuffix(key, "/shop") || !strings.HasPrefix(key, "scan:/") {
+			t.Errorf("SourceKey(shop) = %q, %v; want scan:<absolute path to shop>", key, err)
+		}
+	})
+	t.Run("name with two paths is a usage error", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+		err := scanInto(t, dbPath, "scan", "--name", "x", writeScanFixtureRepo(t), writeScanFixtureRepo(t))
+		if exitCodeFor(err) != exitUsage {
+			t.Errorf("err = %v, want exit 2", err)
+		}
+	})
+	t.Run("two folders with one name write nothing", func(t *testing.T) {
+		a, b := scanAPIDir(t), scanAPIDir(t)
+		dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+
+		err := scanInto(t, dbPath, "scan", a, b)
+
+		want := `"api" was already scanned from ` + a + `; use --name to give ` + b + ` its own name, or delete the DB file if the folder moved`
+		if exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want exit 2 with %q", err, want)
+		}
+		if n := scanNodeCount(t, dbPath); n != 0 {
+			t.Errorf("nodes = %d, want 0", n)
+		}
+	})
+	t.Run("a name taken in the DB writes nothing until --name", func(t *testing.T) {
+		a, b := scanAPIDir(t), scanAPIDir(t)
+		dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+		if err := scanInto(t, dbPath, "scan", a); err != nil {
+			t.Fatalf("scan a: %v", err)
+		}
+		before := scanNodeCount(t, dbPath)
+		if err := os.WriteFile(filepath.Join(b, ".github", "workflows", "extra.yml"), []byte("on: push\njobs:\n  b:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets.EXTRA }}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		err := scanInto(t, dbPath, "scan", b)
+
+		if exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), `"api" was already scanned from `+a) {
+			t.Fatalf("err = %v, want exit 2 naming %s", err, a)
+		}
+		if n := scanNodeCount(t, dbPath); n != before {
+			t.Errorf("nodes = %d, want %d", n, before)
+		}
+		if err := scanInto(t, dbPath, "scan", "--name", "api-b", b); err != nil {
+			t.Errorf("scan --name api-b: %v", err)
+		}
+	})
+}
+
+// scanAPIDir returns a fixture repo at <tmp>/api.
+func scanAPIDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "api")
+	if err := os.Rename(writeScanFixtureRepo(t), dir); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	return dir
+}
+
+func scanNodeCount(t *testing.T, dbPath string) int {
+	t.Helper()
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	g, err := st.LoadGraph()
+	if err != nil {
+		t.Fatalf("LoadGraph: %v", err)
+	}
+	return len(g.Nodes())
+}

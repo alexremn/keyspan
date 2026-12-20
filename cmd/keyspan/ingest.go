@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -41,28 +42,27 @@ func newIngestCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("ingest %s: %w", tool, err)
 			}
+			abs, err := filepath.Abs(reportPath)
+			if err != nil {
+				return fmt.Errorf("resolve %q: %w", reportPath, err)
+			}
+			key := "ingest:" + tool + ":" + abs
 			runID, err := st.BeginRun("ingest "+tool, []string{reportPath})
 			if err != nil {
 				return fmt.Errorf("begin run: %w", err)
 			}
-			return finishIngest(cmd, st, runID, tool, nodes, edges)
+			return finishIngest(cmd, st, runID, tool, store.Source{Key: key, Label: key}, nodes, edges)
 		},
 	}
 	return cmd
 }
 
-// finishIngest persists ingester output and recomputes correlations so a later
-// blast-radius reads a fully-correlated graph without re-running anything.
-func finishIngest(cmd *cobra.Command, s *store.Store, runID int64, source string, nodes []graph.Node, edges []graph.Edge) error {
-	for _, n := range nodes {
-		if err := s.UpsertNode(runID, n); err != nil {
-			return fmt.Errorf("upsert node: %w", err)
-		}
-	}
-	for _, e := range edges {
-		if err := s.UpsertEdge(runID, e); err != nil {
-			return fmt.Errorf("upsert edge: %w", err)
-		}
+// finishIngest replaces what an earlier ingest of the same report stored with
+// the ingester output, and recomputes correlations so a later blast-radius reads
+// a fully-correlated graph without re-running anything.
+func finishIngest(cmd *cobra.Command, s *store.Store, runID int64, tool string, src store.Source, nodes []graph.Node, edges []graph.Edge) error {
+	if err := s.ReplaceSource(runID, src, nodes, edges); err != nil {
+		return fmt.Errorf("store report: %w", err)
 	}
 
 	g, err := s.LoadGraph()
@@ -74,6 +74,6 @@ func finishIngest(cmd *cobra.Command, s *store.Store, runID int64, source string
 		return fmt.Errorf("replace correlations: %w", err)
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "ingested %s: %d node(s), %d edge(s); %d correlates edges\n", source, len(nodes), len(edges), len(corr))
+	fmt.Fprintf(cmd.OutOrStdout(), "ingested %s: %d node(s), %d edge(s); %d correlates edges\n", tool, len(nodes), len(edges), len(corr))
 	return nil
 }

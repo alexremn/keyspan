@@ -36,11 +36,10 @@ func listSeedDB(t *testing.T, secrets map[string]string, consumers map[string]in
 	if err != nil {
 		t.Fatalf("BeginRun: %v", err)
 	}
+	var nodes []graph.Node
+	var edges []graph.Edge
 	for id, name := range secrets {
-		s := graph.Node{ID: id, Type: graph.NodeSecret, Name: name, Attrs: map[string]string{}}
-		if err := st.UpsertNode(runID, s); err != nil {
-			t.Fatalf("UpsertNode: %v", err)
-		}
+		nodes = append(nodes, graph.Node{ID: id, Type: graph.NodeSecret, Name: name, Attrs: map[string]string{}})
 		for i := 0; i < consumers[name]; i++ {
 			c := graph.Node{
 				ID:    graph.NodeID(graph.NodeConsumer, name+string(rune('a'+i))),
@@ -52,13 +51,12 @@ func listSeedDB(t *testing.T, secrets map[string]string, consumers map[string]in
 				ID: graph.EdgeID(c.ID, id, graph.EdgeReferences), Src: c.ID, Dst: id,
 				Type: graph.EdgeReferences, Direction: graph.Directed, Confidence: 1.0,
 			}
-			if err := st.UpsertNode(runID, c); err != nil {
-				t.Fatalf("UpsertNode: %v", err)
-			}
-			if err := st.UpsertEdge(runID, e); err != nil {
-				t.Fatalf("UpsertEdge: %v", err)
-			}
+			nodes = append(nodes, c)
+			edges = append(edges, e)
 		}
+	}
+	if err := st.ReplaceSource(runID, testSource, nodes, edges); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
 	}
 	return path
 }

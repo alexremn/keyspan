@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -53,5 +54,36 @@ func TestCmdIngestUnknownToolUsageError(t *testing.T) {
 	// Assert
 	if err == nil {
 		t.Fatalf("expected error for unknown tool, got nil")
+	}
+}
+
+func TestCmdIngestSameReportReplacesItsFindings(t *testing.T) {
+	// Arrange: a report with two findings, ingested once.
+	finding := func(rule string) string {
+		return `{"RuleID":"` + rule + `","File":"a.env","StartLine":1,"Commit":"c","Fingerprint":"c:a.env:` + rule + `:1"}`
+	}
+	report := filepath.Join(t.TempDir(), "report.json")
+	dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+	if err := os.WriteFile(report, []byte("["+finding("rule-kept")+","+finding("rule-fixed")+"]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := scanInto(t, dbPath, "ingest", "gitleaks", report); err != nil {
+		t.Fatalf("first ingest: %v", err)
+	}
+
+	// Act: the next report no longer has the fixed finding.
+	if err := os.WriteFile(report, []byte("["+finding("rule-kept")+"]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := scanInto(t, dbPath, "ingest", "gitleaks", report); err != nil {
+		t.Fatalf("second ingest: %v", err)
+	}
+
+	// Assert
+	if err := scanInto(t, dbPath, "blast-radius", "name:rule-fixed"); exitCodeFor(err) != exitNoMatch {
+		t.Errorf("blast-radius rule-fixed: err = %v, want exit 3", err)
+	}
+	if err := scanInto(t, dbPath, "blast-radius", "name:rule-kept"); err != nil {
+		t.Errorf("blast-radius rule-kept: %v", err)
 	}
 }

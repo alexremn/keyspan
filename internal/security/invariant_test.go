@@ -55,7 +55,10 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gitleaks ingest: %v", err)
 	}
-	writeAll(t, st, runID, nodes, edges)
+	ingestSrc := store.Source{Key: "ingest:gitleaks:testdata/gitleaks.json", Label: "ingest:gitleaks:testdata/gitleaks.json"}
+	if err := st.ReplaceSource(runID, ingestSrc, nodes, edges); err != nil {
+		t.Fatalf("ReplaceSource ingest: %v", err)
+	}
 
 	// 2) Scan k8s + gha surfaces (with inline fingerprinting on so the inline
 	//    Secret value is hashed then discarded, same invariant path).
@@ -63,12 +66,18 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginRun scan: %v", err)
 	}
+	var scanNodes []graph.Node
+	var scanEdges []graph.Edge
 	for _, sc := range scan.Scanners(scan.ScanOptions{FingerprintInline: true, Salt: salt}) {
 		ns, es, err := sc.Scan(ctx, root)
 		if err != nil {
 			t.Fatalf("scanner %s: %v", sc.Name(), err)
 		}
-		writeAll(t, st, runID2, ns, es)
+		scanNodes = append(scanNodes, ns...)
+		scanEdges = append(scanEdges, es...)
+	}
+	if err := st.ReplaceSource(runID2, store.Source{Key: "scan:testdata", Label: "testdata"}, scanNodes, scanEdges); err != nil {
+		t.Fatalf("ReplaceSource scan: %v", err)
 	}
 
 	// 3) Correlate over the stored graph and persist correlates edges.
@@ -145,19 +154,5 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	// Assert: raw secret absent from captured logs.
 	if bytes.Contains(logBuf.Bytes(), needle) {
 		t.Errorf("raw secret leaked into log output: %s", logBuf.String())
-	}
-}
-
-func writeAll(t *testing.T, st *store.Store, runID int64, nodes []graph.Node, edges []graph.Edge) {
-	t.Helper()
-	for _, n := range nodes {
-		if err := st.UpsertNode(runID, n); err != nil {
-			t.Fatalf("UpsertNode: %v", err)
-		}
-	}
-	for _, e := range edges {
-		if err := st.UpsertEdge(runID, e); err != nil {
-			t.Fatalf("UpsertEdge: %v", err)
-		}
 	}
 }
