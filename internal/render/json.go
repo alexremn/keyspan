@@ -112,6 +112,9 @@ func toJSONEdges(es []graph.Edge, includeLocations bool) []jsonEdge {
 			Evidence:      e.Provenance.Evidence,
 			MatchedTokens: e.Provenance.MatchedTokens,
 		}
+		if e.Provenance.RuleID == "fingerprint-match" {
+			prov.MatchedTokens = []string{} // fingerprints are never rendered
+		}
 		if includeLocations {
 			for _, loc := range e.Provenance.Locations {
 				prov.Locations = append(prov.Locations, jsonLocation{

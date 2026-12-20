@@ -100,7 +100,7 @@ type ConsumerHit struct {
 	Node       Node
 	Confidence float64
 	Band       Band
-	Chain      []Edge
+	Chain      []Edge // correlates edges from the start in path order, then the structural edge
 	Owners     []Node
 }
 

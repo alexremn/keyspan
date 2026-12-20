@@ -38,15 +38,16 @@ func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) e
 		return err
 	}
 	showRepo := spansRepos(r.Consumers)
+	names := secretNames(r)
 	for _, c := range r.Consumers {
-		if err := h.writeConsumer(w, c, opts, showRepo); err != nil {
+		if err := h.writeConsumer(w, c, opts, showRepo, h.chainLines(c, r.Start.ID, names, opts)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Options, showRepo bool) error {
+func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Options, showRepo bool, chain []string) error {
 	band := h.color(opts, h.bandColor(c.Band), string(c.Band))
 	if _, err := fmt.Fprintf(w, "  ├─ %s  [%s %.2f]\n", escapeText(c.Node.Name), band, c.Confidence); err != nil {
 		return err
@@ -56,8 +57,7 @@ func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Opt
 			return err
 		}
 	}
-	for _, e := range c.Chain {
-		line := h.provenanceLine(e, opts)
+	for _, line := range chain {
 		if _, err := fmt.Fprintf(w, "  │    %s\n", line); err != nil {
 			return err
 		}
@@ -72,6 +72,38 @@ func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Opt
 		}
 	}
 	return nil
+}
+
+// secretNames maps the ID of each secret in the result to its name.
+func secretNames(r graph.QueryResult) map[string]string {
+	names := map[string]string{r.Start.ID: r.Start.Name}
+	for _, n := range r.Cluster {
+		names[n.ID] = n.Name
+	}
+	return names
+}
+
+// chainLines returns one line per chain edge, walking from the start secret: a
+// "linked by" line naming the two secrets each correlates hop joins, and the
+// provenance line for the structural edge. Correlates tokens are never shown,
+// as fingerprint-match tokens are fingerprints.
+func (h *humanRenderer) chainLines(c graph.ConsumerHit, startID string, names map[string]string, opts Options) []string {
+	lines := make([]string, 0, len(c.Chain))
+	at := startID
+	for _, e := range c.Chain {
+		if e.Type != graph.EdgeCorrelates {
+			lines = append(lines, h.provenanceLine(e, opts))
+			continue
+		}
+		next := e.Dst
+		if next == at {
+			next = e.Src
+		}
+		lines = append(lines, fmt.Sprintf("linked by %s (%.2f): %s ~ %s",
+			escapeText(e.Provenance.RuleID), e.Confidence, escapeText(names[at]), escapeText(names[next])))
+		at = next
+	}
+	return lines
 }
 
 // spansRepos reports whether the consumers come from more than one repo.

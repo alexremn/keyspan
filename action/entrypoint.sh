@@ -75,7 +75,7 @@ render_secret() {
   jq -r --arg reveal "$reveal_names" --arg locs "$include_locations" '
     def cell: (. // "" | tostring | gsub("[`|[:cntrl:]]"; "")) as $s
       | if $s == "" then "-" else "`" + $s + "`" end;
-    def location: (.chain[0].provenance.locations // [])[0]
+    def location: (.chain[-1].provenance.locations // [])[0]
       | if . == null then "-"
         elif .line > 0 then "\(.file):\(.line)" | cell
         else .file | cell end;

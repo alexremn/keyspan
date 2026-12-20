@@ -4,6 +4,8 @@
 package graph
 
 import (
+	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -371,5 +373,92 @@ func TestGraphBlastRadiusCollectsOwners(t *testing.T) {
 	hit := brConsumerIDs(r)[c.ID]
 	if len(hit.Owners) != 1 || hit.Owners[0].ID != owner.ID {
 		t.Errorf("owners = %+v, want one sre owner", hit.Owners)
+	}
+}
+
+func brChainIDs(chain []Edge) []string {
+	ids := make([]string, 0, len(chain))
+	for _, e := range chain {
+		ids = append(ids, e.ID)
+	}
+	return ids
+}
+
+func TestBlastRadiusChainExplainsLink(t *testing.T) {
+	// Arrange: start ~ hub ~ far, as correlation links a group to its lowest-ID
+	// member; one consumer uses far, another uses start directly.
+	g := New()
+	start, hub, far := brSecret("start", ""), brSecret("hub", ""), brSecret("far", "")
+	viaFar, direct := brConsumer("gha:far"), brConsumer("gha:direct")
+	for _, n := range []Node{start, hub, far, viaFar, direct} {
+		g.AddNode(n)
+	}
+	startHub, hubFar := brCorrelate(hub, start, 0.55), brCorrelate(hub, far, 0.95)
+	useFar, useStart := brStructural(viaFar, far, EdgeReferences), brStructural(direct, start, EdgeReferences)
+	for _, e := range []Edge{startHub, hubFar, useFar, useStart} {
+		g.AddEdge(e)
+	}
+
+	// Act
+	hits := brConsumerIDs(g.BlastRadius(start.ID, 0.50))
+
+	// Assert: the chain is the correlates hops from start in order, then the structural edge.
+	want := []string{startHub.ID, hubFar.ID, useFar.ID}
+	if got := brChainIDs(hits[viaFar.ID].Chain); !slices.Equal(got, want) {
+		t.Errorf("two-hop chain = %v, want %v", got, want)
+	}
+	if got := brChainIDs(hits[direct.ID].Chain); !slices.Equal(got, []string{useStart.ID}) {
+		t.Errorf("direct chain = %v, want only the structural edge %s", got, useStart.ID)
+	}
+}
+
+// brTiedGraph builds start ~ a ~ end and start ~ b ~ end, every link 0.90,
+// with a second a ~ end link, a consumer of end and a consumer of both a and b,
+// inserting nodes and edges in an order drawn from rng.
+func brTiedGraph(rng *rand.Rand) (*Graph, Node, []Node) {
+	start, a, b, end := brSecret("start", ""), brSecret("a", ""), brSecret("b", ""), brSecret("end", "")
+	useEnd, useBoth := brConsumer("gha:end"), brConsumer("gha:both")
+	nodes := []Node{start, a, b, end, useEnd, useBoth}
+	edges := []Edge{
+		brCorrelate(start, a, 0.90), brCorrelate(start, b, 0.90),
+		brCorrelate(a, end, 0.90), brCorrelate(end, a, 0.90), brCorrelate(b, end, 0.90),
+		brStructural(useEnd, end, EdgeReferences),
+		brStructural(useBoth, a, EdgeReferences), brStructural(useBoth, b, EdgeReferences),
+	}
+	rng.Shuffle(len(nodes), func(i, j int) { nodes[i], nodes[j] = nodes[j], nodes[i] })
+	rng.Shuffle(len(edges), func(i, j int) { edges[i], edges[j] = edges[j], edges[i] })
+	g := New()
+	for _, n := range nodes {
+		g.AddNode(n)
+	}
+	for _, e := range edges {
+		g.AddEdge(e)
+	}
+	return g, start, []Node{useEnd, useBoth}
+}
+
+func TestBlastRadiusIsDeterministic(t *testing.T) {
+	// Arrange
+	rng := rand.New(rand.NewPCG(1, 2))
+	first := map[string][]string{}
+
+	for i := 0; i < 50; i++ {
+		g, start, consumers := brTiedGraph(rng)
+
+		// Act
+		hits := brConsumerIDs(g.BlastRadius(start.ID, 0.50))
+
+		// Assert: equal-confidence paths resolve to the same chain every time.
+		for _, c := range consumers {
+			got := brChainIDs(hits[c.ID].Chain)
+			if len(got) < 2 {
+				t.Fatalf("run %d: %s chain = %v, want correlates hops and the structural edge", i, c.Name, got)
+			}
+			if i == 0 {
+				first[c.ID] = got
+			} else if !slices.Equal(got, first[c.ID]) {
+				t.Fatalf("run %d: %s chain = %v, want %v", i, c.Name, got, first[c.ID])
+			}
+		}
 	}
 }

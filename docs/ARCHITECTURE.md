@@ -76,11 +76,17 @@ was detected as):
 
 1. Build the identity cluster via **widest-path (maximin)** search over
    `correlates` edges — a max-heap on the bottleneck confidence of the best path;
-   keep nodes whose path bottleneck ≥ `--min-confidence`.
+   keep nodes whose path bottleneck ≥ `--min-confidence`. Equal paths go to the
+   lower node ID, then the lower edge ID, so the result never depends on load order.
 2. Collect consumers by following incoming structural edges (conf 1.0), so a
    consumer's path confidence equals the bottleneck of the `correlates` hops.
 3. Collect owners via outgoing `owned_by` edges.
-4. Attach provenance; sort by path confidence, then surface, then name.
+4. Attach provenance: a consumer's chain is the `correlates` edges from the
+   start secret in path order, then the structural edge. The human output prints
+   a `linked by <rule> (<confidence>): <a> ~ <b>` line per hop; DOT and HTML draw
+   the hops as dashed lines without arrows. A `fingerprint-match` edge's matched
+   tokens are fingerprints, so no format renders them.
+   Sort by path confidence, then surface, then name.
 
 ## Storage
 
