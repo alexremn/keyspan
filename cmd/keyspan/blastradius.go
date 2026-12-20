@@ -40,17 +40,18 @@ func exitCodeFor(err error) int {
 	}
 }
 
+const blastRadiusLong = "Show what breaks if you rotate a credential, and who owns it.\n\n" +
+	"<ref>: name:<n> (case-insensitive unless an exact match exists) | fp:<h> | " +
+	"finding:<id> | id:<id> (a secret node id, as printed by list) | bare (name, then fp)"
+
 func newBlastRadiusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "blast-radius <ref>",
 		Short: "Show what breaks if you rotate a credential, and who owns it",
-		Long: "Show what breaks if you rotate a credential, and who owns it.\n\n" +
-			"<ref>: name:<n> (case-insensitive unless an exact match exists) | fp:<h> | " +
-			"finding:<id> | id:<id> (a secret node id, as printed by list) | bare (name, then fp)",
-		Args: wrapArgsUsage(cobra.ExactArgs(1)),
+		Long:  blastRadiusLong,
+		Args:  wrapArgsUsage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref := args[0]
-
 			st, err := store.Open(flagDB)
 			if err != nil {
 				return fmt.Errorf("open store: %w", err)
