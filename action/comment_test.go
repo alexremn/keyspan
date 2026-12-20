@@ -100,6 +100,9 @@ func TestEntrypointCommentUpdatesExisting(t *testing.T) {
 	if n := countCalls(calls, "POST"); n != 0 {
 		t.Errorf("POSTs = %d, want 0; calls: %q", n, calls)
 	}
+	if n := countCalls(calls, "--paginate", "repos/o/r/issues/7/comments"); n < 1 {
+		t.Errorf("no paginated GET of the PR comments; calls: %q", calls)
+	}
 }
 
 func TestEntrypointCommentSkipsWhenNothingTouched(t *testing.T) {

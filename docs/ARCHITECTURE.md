@@ -60,7 +60,9 @@ recomputes correlation over the current graph.
 
 ## Query — blast-radius
 
-Given a starting Secret (resolved from a `name:`/`fp:`/`finding:` ref):
+Given a starting Secret (resolved from a `name:`/`fp:`/`finding:`/`id:` ref; `id:<id>` is a secret node ID as printed by
+`list`. `name:` and bare refs match exactly first, and fall back to a
+case-insensitive match when there is no exact one):
 
 1. Build the identity cluster via **widest-path (maximin)** search over
    `correlates` edges — a max-heap on the bottleneck confidence of the best path;

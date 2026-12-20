@@ -97,7 +97,7 @@ render_secret() {
 # by ID against the full DB so correlations with unchanged files still count.
 mkdir "$work/tree"
 copy_changed_yaml "$work/tree"
-"$KEYSPAN_BIN" --db "$work/touched.db" scan "$work/tree" > /dev/null
+"$KEYSPAN_BIN" --db "$work/touched.db" scan "$work/tree" > /dev/null 2>&1
 ids="$("$KEYSPAN_BIN" --db "$work/touched.db" list --format json | jq -r '.[].id')"
 
 loc_flag=()
