@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/alexremn/keyspan/internal/correlate"
 	"github.com/alexremn/keyspan/internal/graph"
 	"github.com/alexremn/keyspan/internal/scan"
 	"github.com/alexremn/keyspan/internal/store"
@@ -58,22 +57,14 @@ func newIngestCmd() *cobra.Command {
 }
 
 // finishIngest replaces what an earlier ingest of the same report stored with
-// the ingester output, and recomputes correlations so a later blast-radius reads
-// a fully-correlated graph without re-running anything.
+// the ingester output, and recomputes correlations in the same transaction so a
+// later blast-radius reads a fully-correlated graph without re-running anything.
 func finishIngest(cmd *cobra.Command, s *store.Store, runID int64, tool string, src store.Source, nodes []graph.Node, edges []graph.Edge) error {
-	if err := s.ReplaceSource(runID, src, nodes, edges); err != nil {
+	rows := []store.SourceRows{{Source: src, Nodes: nodes, Edges: edges}}
+	corr, err := s.ReplaceSources(runID, rows, correlateAll)
+	if err != nil {
 		return fmt.Errorf("store report: %w", err)
 	}
-
-	g, err := s.LoadGraph()
-	if err != nil {
-		return fmt.Errorf("load graph: %w", err)
-	}
-	corr := correlate.Correlate(g, correlate.Options{AggressiveNames: flagAggressiveNames})
-	if err := s.ReplaceCorrelations(runID, corr); err != nil {
-		return fmt.Errorf("replace correlations: %w", err)
-	}
-
-	fmt.Fprintf(cmd.OutOrStdout(), "ingested %s: %d node(s), %d edge(s); %d correlates edges\n", tool, len(nodes), len(edges), len(corr))
+	fmt.Fprintf(cmd.OutOrStdout(), "ingested %s: %d node(s), %d edge(s); %d correlates edges\n", tool, len(nodes), len(edges), corr)
 	return nil
 }

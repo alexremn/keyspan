@@ -55,9 +55,7 @@ func exportSeedDB(t *testing.T, path string) string {
 			MatchedTokens: []string{"AWS_ACCESS_KEY_ID"},
 		},
 	}
-	if err := st.ReplaceSource(runID, testSource, []graph.Node{secret, consumer}, []graph.Edge{edge}); err != nil {
-		t.Fatalf("ReplaceSource: %v", err)
-	}
+	seedSource(t, st, runID, []graph.Node{secret, consumer}, []graph.Edge{edge})
 	return "name:AWS_ACCESS_KEY_ID"
 }
 

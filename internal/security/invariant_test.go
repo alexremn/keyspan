@@ -36,8 +36,14 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "keyspan.db")
-	root := "testdata"
+	root, err := filepath.Abs("testdata")
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
 	ctx := context.Background()
+	correlateAll := func(g *graph.Graph) []graph.Edge {
+		return correlate.Correlate(g, correlate.Options{AggressiveNames: false})
+	}
 
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -55,9 +61,10 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gitleaks ingest: %v", err)
 	}
-	ingestSrc := store.Source{Key: "ingest:gitleaks:testdata/gitleaks.json", Label: "ingest:gitleaks:testdata/gitleaks.json"}
-	if err := st.ReplaceSource(runID, ingestSrc, nodes, edges); err != nil {
-		t.Fatalf("ReplaceSource ingest: %v", err)
+	ingestKey := "ingest:gitleaks:" + filepath.Join(root, "gitleaks.json")
+	ingestRows := []store.SourceRows{{Source: store.Source{Key: ingestKey, Label: ingestKey}, Nodes: nodes, Edges: edges}}
+	if _, err := st.ReplaceSources(runID, ingestRows, correlateAll); err != nil {
+		t.Fatalf("ReplaceSources ingest: %v", err)
 	}
 
 	// 2) Scan k8s + gha surfaces (with inline fingerprinting on so the inline
@@ -76,18 +83,10 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 		scanNodes = append(scanNodes, ns...)
 		scanEdges = append(scanEdges, es...)
 	}
-	if err := st.ReplaceSource(runID2, store.Source{Key: "scan:testdata", Label: "testdata"}, scanNodes, scanEdges); err != nil {
-		t.Fatalf("ReplaceSource scan: %v", err)
-	}
-
-	// 3) Correlate over the stored graph and persist correlates edges.
-	g, err := st.LoadGraph()
-	if err != nil {
-		t.Fatalf("LoadGraph: %v", err)
-	}
-	corr := correlate.Correlate(g, correlate.Options{AggressiveNames: false})
-	if err := st.ReplaceCorrelations(runID2, corr); err != nil {
-		t.Fatalf("ReplaceCorrelations: %v", err)
+	// 3) Store the scan and the correlates edges computed over the result.
+	scanRows := []store.SourceRows{{Source: store.Source{Key: "scan:" + root, Label: "testdata"}, Nodes: scanNodes, Edges: scanEdges}}
+	if _, err := st.ReplaceSources(runID2, scanRows, correlateAll); err != nil {
+		t.Fatalf("ReplaceSources scan: %v", err)
 	}
 	if err := st.Close(); err != nil {
 		t.Fatalf("store.Close: %v", err)
@@ -129,10 +128,14 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 
 	needle := []byte(knownSecret)
 
-	// Assert: raw secret absent from every renderer output.
+	// Assert: raw secret and the scanned folder's absolute path absent from
+	// every renderer output.
 	for format, out := range renderOutputs {
 		if bytes.Contains(out, needle) {
 			t.Errorf("raw secret leaked into %s renderer output", format)
+		}
+		if bytes.Contains(out, []byte(root)) {
+			t.Errorf("scanned folder path leaked into %s renderer output", format)
 		}
 	}
 

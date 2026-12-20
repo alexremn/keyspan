@@ -5,8 +5,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -369,12 +371,26 @@ func TestScanNamesRepoAfterFolder(t *testing.T) {
 
 		err := scanInto(t, dbPath, "scan", a, b)
 
-		want := `"api" was already scanned from ` + a + `; use --name to give ` + b + ` its own name, or delete the DB file if the folder moved`
+		want := `"api" was already scanned from ` + strconv.Quote(a) + `; use --name to give ` + strconv.Quote(b) + ` its own name, or delete the DB file if the folder moved`
 		if exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), want) {
 			t.Fatalf("err = %v, want exit 2 with %q", err, want)
 		}
 		if n := scanNodeCount(t, dbPath); n != 0 {
 			t.Errorf("nodes = %d, want 0", n)
+		}
+	})
+	t.Run("a folder name with a newline is quoted in the error", func(t *testing.T) {
+		a, b := filepath.Join(t.TempDir(), "x\ny"), filepath.Join(t.TempDir(), "x\ny")
+		for _, dir := range []string{a, b} {
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		err := scanInto(t, filepath.Join(t.TempDir(), "keyspan.db"), "scan", a, b)
+
+		if exitCodeFor(err) != exitUsage || strings.Contains(err.Error(), "\n") {
+			t.Errorf("err = %q, want exit 2 with no raw newline", err)
 		}
 	})
 	t.Run("a name taken in the DB writes nothing until --name", func(t *testing.T) {
@@ -390,7 +406,7 @@ func TestScanNamesRepoAfterFolder(t *testing.T) {
 
 		err := scanInto(t, dbPath, "scan", b)
 
-		if exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), `"api" was already scanned from `+a) {
+		if exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), `"api" was already scanned from `+strconv.Quote(a)) {
 			t.Fatalf("err = %v, want exit 2 naming %s", err, a)
 		}
 		if n := scanNodeCount(t, dbPath); n != before {
@@ -424,4 +440,32 @@ func scanNodeCount(t *testing.T, dbPath string) int {
 		t.Fatalf("LoadGraph: %v", err)
 	}
 	return len(g.Nodes())
+}
+
+func TestScanSameRootTwiceScansItOnce(t *testing.T) {
+	// Arrange: one unparsable file, so each scan of the folder warns once.
+	repo := writeScanFixtureRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "bad.yaml"), []byte("a: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { flagDB = "./keyspan.db" })
+	root := newRootCmd()
+	out := &bytes.Buffer{}
+	root.SetOut(out)
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs([]string{"--db", filepath.Join(t.TempDir(), "keyspan.db"), "scan", repo, repo + "/."})
+
+	// Act
+	err := executeRoot(root)
+
+	// Assert
+	if err != nil || !strings.HasPrefix(out.String(), "scanned 1 root(s)") || !strings.HasSuffix(out.String(), "; 1 warning(s)\n") {
+		t.Errorf("err = %v, stdout = %q; want one root scanned with one warning", err, out.String())
+	}
+}
+
+func TestLabelTakenExitsTwo(t *testing.T) {
+	if got := exitCodeFor(fmt.Errorf("store: %w", store.ErrLabelTaken)); got != exitUsage {
+		t.Errorf("exitCodeFor(ErrLabelTaken) = %d, want %d", got, exitUsage)
+	}
 }

@@ -186,39 +186,59 @@ func (s *Store) SourceKey(label string) (string, error) {
 	return key, nil
 }
 
-// ReplaceSource replaces every node and edge src wrote before with nodes and
-// edges, in one transaction. A node repeated in nodes keeps its first name and
-// attributes and fills an empty fingerprint from a later copy. Every correlates
-// edge is deleted too, so none links to a removed node; callers recompute them
-// with ReplaceCorrelations.
-func (s *Store) ReplaceSource(runID int64, src Source, nodes []graph.Node, edges []graph.Edge) error {
+// SourceRows is the full set of nodes and edges one source holds.
+type SourceRows struct {
+	Source Source
+	Nodes  []graph.Node
+	Edges  []graph.Edge
+}
+
+// ReplaceSources replaces every node and edge each source wrote before with its
+// new rows, then replaces all correlates edges with correlate's result over the
+// graph those writes leave, and commits all of it in one transaction or none.
+// With no rows it only recomputes the correlations. Within one source a repeated
+// node keeps its first name and attributes and fills an empty fingerprint from a
+// later copy, while a repeated edge ID keeps the last copy. It returns the number
+// of correlates edges written.
+func (s *Store) ReplaceSources(runID int64, rows []SourceRows, correlate func(*graph.Graph) []graph.Edge) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return 0, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := claimSource(tx, src); err != nil {
+	for _, r := range rows {
+		if err := replaceSource(tx, runID, r); err != nil {
+			return 0, err
+		}
+	}
+	g, err := loadGraph(tx)
+	if err != nil {
+		return 0, err
+	}
+	corr := correlate(g)
+	if err := replaceCorrelations(tx, runID, corr); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit: %w", err)
+	}
+	return len(corr), nil
+}
+
+func replaceSource(tx *sql.Tx, runID int64, r SourceRows) error {
+	if err := claimSource(tx, r.Source); err != nil {
 		return err
 	}
 	for _, q := range []string{"DELETE FROM edges WHERE source = ?", "DELETE FROM nodes WHERE source = ?"} {
-		if _, err := tx.Exec(q, src.Key); err != nil {
-			return fmt.Errorf("clear source %s: %w", src.Key, err)
+		if _, err := tx.Exec(q, r.Source.Key); err != nil {
+			return fmt.Errorf("clear source %q: %w", r.Source.Key, err)
 		}
 	}
-	if _, err := tx.Exec("DELETE FROM correlations"); err != nil {
-		return fmt.Errorf("clear correlates: %w", err)
-	}
-	if err := insertNodes(tx, runID, src.Key, nodes); err != nil {
+	if err := insertNodes(tx, runID, r.Source.Key, r.Nodes); err != nil {
 		return err
 	}
-	if err := insertEdges(tx, runID, src.Key, edges); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit source %s: %w", src.Key, err)
-	}
-	return nil
+	return insertEdges(tx, runID, r.Source.Key, r.Edges)
 }
 
 // claimSource records src, or returns ErrLabelTaken if another source holds its label.
@@ -227,7 +247,7 @@ func claimSource(tx *sql.Tx, src Source) error {
 	err := tx.QueryRow("SELECT key FROM sources WHERE label = ?", src.Label).Scan(&key)
 	switch {
 	case err == nil && key != src.Key:
-		return fmt.Errorf("%w: %q belongs to %s", ErrLabelTaken, src.Label, key)
+		return fmt.Errorf("%w: %q belongs to %q", ErrLabelTaken, src.Label, key)
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return fmt.Errorf("read source %q: %w", src.Label, err)
 	}
@@ -236,7 +256,7 @@ func claimSource(tx *sql.Tx, src Source) error {
 		ON CONFLICT(key) DO UPDATE SET label = excluded.label`,
 		src.Key, src.Label,
 	); err != nil {
-		return fmt.Errorf("store source %s: %w", src.Key, err)
+		return fmt.Errorf("store source %q: %w", src.Key, err)
 	}
 	return nil
 }
@@ -289,21 +309,15 @@ func insertEdges(tx *sql.Tx, runID int64, source string, edges []graph.Edge) err
 	return nil
 }
 
-// ReplaceCorrelations deletes all correlates edges then inserts the supplied set.
-func (s *Store) ReplaceCorrelations(runID int64, edges []graph.Edge) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
+// replaceCorrelations deletes all correlates edges then inserts the supplied set.
+func replaceCorrelations(tx *sql.Tx, runID int64, edges []graph.Edge) error {
 	if _, err := tx.Exec("DELETE FROM correlations"); err != nil {
 		return fmt.Errorf("clear correlates: %w", err)
 	}
 	for _, e := range edges {
-		prov, merr := json.Marshal(e.Provenance)
-		if merr != nil {
-			return fmt.Errorf("marshal provenance: %w", merr)
+		prov, err := json.Marshal(e.Provenance)
+		if err != nil {
+			return fmt.Errorf("marshal provenance: %w", err)
 		}
 		if _, err := tx.Exec(`
 			INSERT INTO correlations(id, src, dst, type, direction, confidence, provenance, last_run_id)
@@ -313,34 +327,41 @@ func (s *Store) ReplaceCorrelations(runID int64, edges []graph.Edge) error {
 			return fmt.Errorf("insert correlate %s: %w", e.ID, err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit correlates: %w", err)
-	}
 	return nil
 }
 
 // LoadGraph reads all nodes, edges and correlations into an in-memory graph.
 // When several sources hold the same node or edge ID, the row from the source
-// whose key sorts first wins.
+// whose key sorts first wins, except that a node with no fingerprint takes the
+// first one a later row has.
 func (s *Store) LoadGraph() (*graph.Graph, error) {
+	return loadGraph(s.db)
+}
+
+// querier is what loadGraph needs from *sql.DB and *sql.Tx.
+type querier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+func loadGraph(q querier) (*graph.Graph, error) {
 	g := graph.New()
-	if err := loadNodes(s.db, g); err != nil {
+	if err := loadNodes(q, g); err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{}
-	for _, q := range []string{
+	for _, query := range []string{
 		"SELECT id, src, dst, type, direction, confidence, provenance FROM edges ORDER BY id, source",
 		"SELECT id, src, dst, type, direction, confidence, provenance FROM correlations ORDER BY id",
 	} {
-		if err := loadEdges(s.db, g, q, seen); err != nil {
+		if err := loadEdges(q, g, query, seen); err != nil {
 			return nil, err
 		}
 	}
 	return g, nil
 }
 
-func loadNodes(db *sql.DB, g *graph.Graph) error {
-	rows, err := db.Query("SELECT id, type, name, fingerprint, attrs FROM nodes ORDER BY id, source")
+func loadNodes(q querier, g *graph.Graph) error {
+	rows, err := q.Query("SELECT id, type, name, fingerprint, attrs FROM nodes ORDER BY id, source")
 	if err != nil {
 		return fmt.Errorf("query nodes: %w", err)
 	}
@@ -351,7 +372,11 @@ func loadNodes(db *sql.DB, g *graph.Graph) error {
 		if err := rows.Scan(&id, &typ, &name, &fp, &attrs); err != nil {
 			return fmt.Errorf("scan node: %w", err)
 		}
-		if _, ok := g.Node(id); ok {
+		if n, ok := g.Node(id); ok {
+			if n.Fingerprint == "" && fp.Valid {
+				n.Fingerprint = fp.String
+				g.AddNode(n)
+			}
 			continue
 		}
 		m := map[string]string{}
@@ -367,8 +392,8 @@ func loadNodes(db *sql.DB, g *graph.Graph) error {
 }
 
 // loadEdges adds the edges query returns, skipping IDs already in seen.
-func loadEdges(db *sql.DB, g *graph.Graph, query string, seen map[string]bool) error {
-	rows, err := db.Query(query)
+func loadEdges(q querier, g *graph.Graph, query string, seen map[string]bool) error {
+	rows, err := q.Query(query)
 	if err != nil {
 		return fmt.Errorf("query edges: %w", err)
 	}

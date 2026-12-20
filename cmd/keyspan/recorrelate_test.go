@@ -15,6 +15,15 @@ import (
 // testSource is the source that test seeds write their rows under.
 var testSource = store.Source{Key: "test", Label: "test"}
 
+// seedSource writes nodes and edges under testSource, with no correlations.
+func seedSource(t *testing.T, st *store.Store, runID int64, nodes []graph.Node, edges []graph.Edge) {
+	t.Helper()
+	rows := []store.SourceRows{{Source: testSource, Nodes: nodes, Edges: edges}}
+	if _, err := st.ReplaceSources(runID, rows, func(*graph.Graph) []graph.Edge { return nil }); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+}
+
 // seedCorrelatableGraph writes two name-matching Secret nodes to a fresh store
 // WITHOUT any correlates edges, then returns the db path.
 func seedCorrelatableGraph(t *testing.T) string {
@@ -38,9 +47,7 @@ func seedCorrelatableGraph(t *testing.T) string {
 			Attrs: map[string]string{},
 		}
 	}
-	if err := s.ReplaceSource(runID, testSource, []graph.Node{mk("API_TOKEN"), mk("api-token")}, nil); err != nil {
-		t.Fatalf("ReplaceSource: %v", err)
-	}
+	seedSource(t, s, runID, []graph.Node{mk("API_TOKEN"), mk("api-token")}, nil)
 	return dbPath
 }
 
@@ -129,9 +136,7 @@ func TestRecorrelateCrossSurfaceOneCluster(t *testing.T) {
 		mkEdge(ghaStep.ID, ghaSecret.ID, graph.EdgeReferences),
 		mkEdge(k8sWorkload.ID, k8sSecret.ID, graph.EdgeMounts),
 	}
-	if err := s.ReplaceSource(runID, testSource, nodes, edges); err != nil {
-		t.Fatalf("ReplaceSource: %v", err)
-	}
+	seedSource(t, s, runID, nodes, edges)
 	s.Close()
 
 	flagDB = dbPath
