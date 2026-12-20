@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/alexremn/keyspan/internal/graph"
+	"github.com/alexremn/keyspan/internal/render"
 	"github.com/alexremn/keyspan/internal/store"
 )
 
@@ -65,7 +65,7 @@ func runList(cmd *cobra.Command, _ []string) error {
 	}
 	for _, it := range items {
 		fmt.Fprintf(w, "id:%s  %s%s  %d consumer(s)\n",
-			it.ID, displayText(it.Name), withScope(scopeText(it.Surface, it.Repo, it.Namespace)), it.Consumers)
+			it.ID, render.DisplayText(it.Name), withScope(scopeText(it.Surface, it.Repo, it.Namespace)), it.Consumers)
 	}
 	return nil
 }
@@ -75,11 +75,11 @@ func runList(cmd *cobra.Command, _ []string) error {
 func scopeText(surface, repo, namespace string) string {
 	var parts, place []string
 	if surface != "" {
-		parts = append(parts, displayText(surface))
+		parts = append(parts, render.DisplayText(surface))
 	}
 	for _, p := range []string{repo, namespace} {
 		if p != "" {
-			place = append(place, displayText(p))
+			place = append(place, render.DisplayText(p))
 		}
 	}
 	if len(place) > 0 {
@@ -95,18 +95,6 @@ func withScope(scope string) string {
 		return ""
 	}
 	return "  " + scope
-}
-
-// displayText returns s as written when it holds only printable ASCII other
-// than space, else quoted, so a value from a scanned file cannot send control
-// characters to the terminal or blur the columns.
-func displayText(s string) string {
-	for _, r := range s {
-		if r <= ' ' || r > '~' {
-			return strconv.Quote(s)
-		}
-	}
-	return s
 }
 
 // listItems returns every secret node, sorted by name then id.
