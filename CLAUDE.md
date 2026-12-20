@@ -27,7 +27,7 @@ for s in scripts/check_*.sh scripts/sanitize_sweep.sh; do bash "$s"; done
 
 Lint: `docker run --rm -v "$PWD":/src -w /src golangci/golangci-lint:v2.15.0 golangci-lint run`
 
-CI (`ci.yml`) runs on pull requests only, not on pushes to `main`. Beyond build, vet, race tests and lint, it fails on total coverage below 80%, a `go mod tidy` diff, or gosec findings. It does not run `scripts/`, so run those yourself after touching docs, release config, examples or renderers.
+CI (`ci.yml`) runs on pull requests only, not on pushes to `main`. Beyond build, vet, race tests and lint, it fails on total coverage below 80%, a `go mod tidy` diff, or gosec findings. It also runs every file in `scripts/`, and runs the Action from the checkout on `examples/repo` (it comments only when a pull request changes YAML there, or updates its earlier comment).
 
 Pushing a `v*` tag publishes a release: GoReleaser, cosign, SBOMs, provenance and the Homebrew cask in `alexremn/homebrew-tap`.
 
