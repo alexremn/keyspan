@@ -38,9 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scan` warnings quote the file name, so a newline or carriage return in a
   name can no longer start a new line in a CI log (such as a GitHub workflow
   command).
-- A symlink or other non-regular YAML file no longer aborts `scan`: it is
-  skipped with the warning `not a regular file`. An unreadable workflow file is
-  skipped with `cannot be read`, as manifests already were.
+- A symlink or other non-regular YAML file or CODEOWNERS no longer aborts or
+  hangs `scan`, and a symlinked CODEOWNERS is no longer followed: each is skipped
+  with the warning `not a regular file`. An unreadable workflow file is skipped
+  with `cannot be read`, as manifests already were. A `.github/workflows` that is
+  a file or a symlink is skipped with `not a directory`, and a CODEOWNERS with a
+  line over 64 KiB with `not valid CODEOWNERS`.
 - The error for a database with a different schema version now says to delete the
   DB file. It suggested a `--rebuild` flag that does not exist.
 

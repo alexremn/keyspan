@@ -289,3 +289,12 @@ func TestEntrypointCommentNamesTheHeadCommit(t *testing.T) {
 		t.Errorf("comment does not name head commit %s:\n%s", pr.head[:12], res.summary)
 	}
 }
+
+func TestEntrypointCommentOmitsTheReportLineWithoutAHeadSHA(t *testing.T) {
+	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{"KEYSPAN_HEAD_SHA": unset})
+
+	mustSucceed(t, res)
+	if strings.Contains(res.summary, "Report for") {
+		t.Errorf("comment has a Report for line without a head SHA:\n%s", res.summary)
+	}
+}
