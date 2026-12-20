@@ -9,6 +9,8 @@
 #
 # Env (set by action.yml):
 #   KEYSPAN_BIN, KEYSPAN_DB, KEYSPAN_PATH, KEYSPAN_MIN_CONFIDENCE
+#   KEYSPAN_NAME (the name KEYSPAN_DB's scan stored the repo under; node IDs
+#   include it, so the scan of the changed files must use it too)
 #   KEYSPAN_REVEAL_NAMES, KEYSPAN_INCLUDE_LOCATIONS
 #   KEYSPAN_IS_PRIVATE (the repo is treated as public unless this is "true")
 #   KEYSPAN_BASE_SHA, KEYSPAN_HEAD_SHA (default HEAD~1, HEAD)
@@ -19,6 +21,7 @@ set -euo pipefail
 KEYSPAN_BIN="${KEYSPAN_BIN:-keyspan}"
 KEYSPAN_DB="${KEYSPAN_DB:?KEYSPAN_DB is required}"
 KEYSPAN_PATH="${KEYSPAN_PATH:-.}"
+KEYSPAN_NAME="${KEYSPAN_NAME:?KEYSPAN_NAME is required}"
 KEYSPAN_MIN_CONFIDENCE="${KEYSPAN_MIN_CONFIDENCE:-0.50}"
 reveal_names="${KEYSPAN_REVEAL_NAMES:-false}"
 include_locations="${KEYSPAN_INCLUDE_LOCATIONS:-false}"
@@ -97,7 +100,7 @@ render_secret() {
 # by ID against the full DB so correlations with unchanged files still count.
 mkdir "$work/tree"
 copy_changed_yaml "$work/tree"
-"$KEYSPAN_BIN" --db "$work/touched.db" scan "$work/tree" > /dev/null 2>&1
+"$KEYSPAN_BIN" --db "$work/touched.db" scan --name "$KEYSPAN_NAME" "$work/tree" > /dev/null 2>&1
 ids="$("$KEYSPAN_BIN" --db "$work/touched.db" list --format json | jq -r '.[].id')"
 
 loc_flag=()

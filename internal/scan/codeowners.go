@@ -47,27 +47,27 @@ func scanCodeowners(r *os.Root, opts ScanOptions) ([]graph.Node, []graph.Edge) {
 		opts.warn(relpath, "not valid CODEOWNERS")
 		return nil, nil
 	}
-	return codeownersGraph(entries, relpath)
+	return codeownersGraph(entries, relpath, opts.Repo)
 }
 
-// codeownersGraph emits a resource node per pattern, an Owner node per owner and
-// an owned_by edge between them, each once.
-func codeownersGraph(entries []codeownersEntry, relpath string) ([]graph.Node, []graph.Edge) {
+// codeownersGraph emits a resource node per pattern, keyed by the repo, an Owner
+// node per owner and an owned_by edge between them, each once.
+func codeownersGraph(entries []codeownersEntry, relpath, repo string) ([]graph.Node, []graph.Edge) {
 	var nodes []graph.Node
 	var edges []graph.Edge
 	seenNode := map[string]bool{}
 	seenEdge := map[string]bool{}
 
 	for _, entry := range entries {
-		resourceKey := "path:" + entry.pattern
-		resourceID := graph.NodeID(graph.NodeConsumer, resourceKey)
+		resourceName := "path:" + entry.pattern
+		resourceID := graph.NodeID(graph.NodeConsumer, "path:"+repo+"/"+entry.pattern)
 		if !seenNode[resourceID] {
 			seenNode[resourceID] = true
 			nodes = append(nodes, graph.Node{
 				ID:    resourceID,
 				Type:  graph.NodeConsumer,
-				Name:  resourceKey,
-				Attrs: map[string]string{"surface": "codeowners", "pattern": entry.pattern},
+				Name:  resourceName,
+				Attrs: map[string]string{"surface": "codeowners", "pattern": entry.pattern, "repo": repo},
 			})
 		}
 		for _, raw := range entry.owners {

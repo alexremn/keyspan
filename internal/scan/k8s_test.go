@@ -119,7 +119,7 @@ spec:
         key: prod/api/token
 `)
 
-	s := newK8sScanner(ScanOptions{})
+	s := newK8sScanner(ScanOptions{Repo: "r"})
 	nodes, edges, err := s.Scan(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("Scan error: %v", err)
@@ -139,16 +139,18 @@ spec:
 		t.Errorf("syncs edge direction/conf = %v/%v, want directed/1.0", syncs[0].Direction, syncs[0].Confidence)
 	}
 
-	// The pivot Secret node is keyed by the target k8s secret name (api-secret),
-	// matching what a workload's injects edge would point at (§6 reference-chain).
-	_, pivotID := secretNodeByName("api-secret")
+	// The pivot Secret node is keyed by repo, namespace and the target k8s secret
+	// name (api-secret), matching what a workload's injects edge would point at
+	// (§6 reference-chain).
+	pivotID := graph.NodeID(graph.NodeSecret, "k8s:r/prod/api-secret")
 	if syncs[0].Dst != pivotID {
 		t.Errorf("syncs dst = %q, want pivot api-secret %q", syncs[0].Dst, pivotID)
 	}
 
-	// A store-keyed Secret node (store:<remoteRef.key>) exists for v1.1 backend
-	// attachment, and the ExternalSecret consumer carries the remoteRef key attr.
-	_, storeID := secretNodeByStoreKey("prod/api/token")
+	// A store-keyed Secret node exists for v1.1 backend attachment, and the
+	// ExternalSecret consumer carries the remoteRef key attr. Without a
+	// secretStoreRef the store is a SecretStore in prod with no name.
+	storeID := graph.NodeID(graph.NodeSecret, "store:r/SecretStore/prod//prod/api/token")
 	var foundStore, foundConsumerAttr bool
 	for _, n := range nodes {
 		if n.ID == storeID && n.Type == graph.NodeSecret {
