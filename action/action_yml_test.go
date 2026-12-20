@@ -151,11 +151,7 @@ func TestActionBuildsOutsideItsOwnRepo(t *testing.T) {
 	runnerTemp := t.TempDir()
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(),
-		"GITHUB_ACTION_PATH="+actionPath,
-		"RUNNER_TEMP="+runnerTemp,
-		"GITHUB_PATH="+filepath.Join(runnerTemp, "github_path"),
-	)
+	cmd.Env = append(os.Environ(), "GITHUB_ACTION_PATH="+actionPath, "RUNNER_TEMP="+runnerTemp)
 
 	// Act
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -163,7 +159,7 @@ func TestActionBuildsOutsideItsOwnRepo(t *testing.T) {
 	}
 
 	// Assert
-	if out, err := exec.Command(filepath.Join(runnerTemp, "keyspan"), "version").CombinedOutput(); err != nil {
+	if out, err := exec.Command(filepath.Join(runnerTemp, "keyspan-bin", "keyspan"), "version").CombinedOutput(); err != nil {
 		t.Fatalf("built keyspan does not run: %v\n%s", err, out)
 	}
 }
@@ -177,6 +173,26 @@ func TestActionPassesThePullRequestNumber(t *testing.T) {
 	}
 	if got := final.Env["GH_TOKEN"]; got != "${{ github.token }}" {
 		t.Errorf("GH_TOKEN = %q, want github.token", got)
+	}
+}
+
+func TestActionStepsRunTheBuiltBinary(t *testing.T) {
+	for _, s := range loadManifest(t).Runs.Steps {
+		if bin, ok := s.Env["KEYSPAN_BIN"]; ok && bin != "${{ runner.temp }}/keyspan-bin/keyspan" {
+			t.Errorf("step %q KEYSPAN_BIN = %q, want the build output", s.Name, bin)
+		}
+	}
+}
+
+func TestActionPassesRepositoryPrivacy(t *testing.T) {
+	steps := loadManifest(t).Runs.Steps
+	final := steps[len(steps)-1]
+
+	if got := final.Env["KEYSPAN_IS_PRIVATE"]; got != "${{ github.event.repository.private }}" {
+		t.Errorf("KEYSPAN_IS_PRIVATE = %q, want github.event.repository.private", got)
+	}
+	if _, ok := final.Env["KEYSPAN_IS_PUBLIC"]; ok {
+		t.Errorf("KEYSPAN_IS_PUBLIC is still passed; it fails open")
 	}
 }
 

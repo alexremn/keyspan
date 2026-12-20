@@ -37,11 +37,11 @@ func scanCodeowners(root string) ([]graph.Node, []graph.Edge, error) {
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("codeowners: read %s: %w", path, err)
+		return nil, nil, fmt.Errorf("codeowners: read %q: %w", path, err)
 	}
 	entries, err := parseCodeowners(content)
 	if err != nil {
-		return nil, nil, fmt.Errorf("codeowners: parse %s: %w", path, err)
+		return nil, nil, fmt.Errorf("codeowners: parse %q: %w", path, err)
 	}
 	relpath := filepath.ToSlash(strings.TrimPrefix(path, filepath.Clean(root)+string(os.PathSeparator)))
 

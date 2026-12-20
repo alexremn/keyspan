@@ -9,7 +9,8 @@
 #
 # Env (set by action.yml):
 #   KEYSPAN_BIN, KEYSPAN_DB, KEYSPAN_PATH, KEYSPAN_MIN_CONFIDENCE
-#   KEYSPAN_REVEAL_NAMES, KEYSPAN_INCLUDE_LOCATIONS, KEYSPAN_IS_PUBLIC
+#   KEYSPAN_REVEAL_NAMES, KEYSPAN_INCLUDE_LOCATIONS
+#   KEYSPAN_IS_PRIVATE (the repo is treated as public unless this is "true")
 #   KEYSPAN_BASE_SHA, KEYSPAN_HEAD_SHA (default HEAD~1, HEAD)
 #   GH_TOKEN, GITHUB_REPOSITORY, KEYSPAN_PR_NUMBER (comment is posted only
 #   when all three are set), GITHUB_STEP_SUMMARY
@@ -30,9 +31,9 @@ trap 'rm -rf "$work"' EXIT
 
 # --- public-repo guard ----------------------------------------------------
 # A blast-radius comment on a public PR can leak infra topology. Force masked
-# output and warn (do not fail).
+# output and warn (do not fail). Unknown visibility counts as public.
 warning=""
-if [ "${KEYSPAN_IS_PUBLIC:-false}" = "true" ]; then
+if [ "${KEYSPAN_IS_PRIVATE:-}" != "true" ]; then
   if [ "$reveal_names" = "true" ] || [ "$include_locations" = "true" ]; then
     warning="> :warning: This is a **public repository**. Secret names and locations stay hidden despite \`reveal-names\` or \`include-locations\`, to avoid leaking infrastructure topology. Run keyspan locally or on a private mirror to see them."
   fi
@@ -121,6 +122,9 @@ done
 
 # --- markdown assembly ----------------------------------------------------
 md="$marker"$'\n'"## keyspan — secret blast radius"$'\n\n'
+if [ -n "${KEYSPAN_HEAD_SHA:-}" ]; then
+  md+="Report for ${KEYSPAN_HEAD_SHA:0:12}"$'\n\n'
+fi
 if [ -n "$warning" ]; then
   md+="$warning"$'\n\n'
 fi

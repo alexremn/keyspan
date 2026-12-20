@@ -88,6 +88,9 @@ func prWithWorkflow(t *testing.T) prRepo {
 	})
 }
 
+// unset, as an env override, removes the variable.
+const unset = "\x00unset"
+
 // result is what one entrypoint run produced.
 type result struct {
 	summary string // the report, from GITHUB_STEP_SUMMARY
@@ -107,13 +110,16 @@ func runEntrypoint(t *testing.T, pr prRepo, env map[string]string) result {
 		"KEYSPAN_MIN_CONFIDENCE":    "0.50",
 		"KEYSPAN_REVEAL_NAMES":      "false",
 		"KEYSPAN_INCLUDE_LOCATIONS": "false",
-		"KEYSPAN_IS_PUBLIC":         "false",
+		"KEYSPAN_IS_PRIVATE":        "true",
 		"KEYSPAN_BASE_SHA":          pr.base,
 		"KEYSPAN_HEAD_SHA":          pr.head,
 		"GITHUB_STEP_SUMMARY":       filepath.Join(tmp, "summary.md"),
 	}
 	for k, v := range env {
 		vars[k] = v
+		if v == unset {
+			delete(vars, k)
+		}
 	}
 	scan := exec.Command(vars["KEYSPAN_BIN"], "--db", vars["KEYSPAN_DB"], "scan", vars["KEYSPAN_PATH"])
 	scan.Dir = pr.dir
@@ -207,7 +213,7 @@ func TestEntrypoint72IncludeLocationsShowsLocationsWhenOptedIn(t *testing.T) {
 
 func TestEntrypoint72PublicRepoRequiresExplicitOptIn(t *testing.T) {
 	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{
-		"KEYSPAN_IS_PUBLIC":    "true",
+		"KEYSPAN_IS_PRIVATE":   "false",
 		"KEYSPAN_REVEAL_NAMES": "true",
 	})
 
@@ -222,7 +228,7 @@ func TestEntrypoint72PublicRepoRequiresExplicitOptIn(t *testing.T) {
 
 func TestEntrypointPublicRepoHidesLocations(t *testing.T) {
 	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{
-		"KEYSPAN_IS_PUBLIC":         "true",
+		"KEYSPAN_IS_PRIVATE":        "false",
 		"KEYSPAN_INCLUDE_LOCATIONS": "true",
 	})
 
@@ -254,5 +260,32 @@ func TestEntrypointReportsUppercaseSecrets(t *testing.T) {
 		if !strings.Contains(res.summary, want) {
 			t.Errorf("comment missing %q:\n%s", want, res.summary)
 		}
+	}
+}
+
+func TestEntrypointTreatsUnknownVisibilityAsPublic(t *testing.T) {
+	for name, private := range map[string]string{"unset": unset, "empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			res := runEntrypoint(t, prWithWorkflow(t), map[string]string{
+				"KEYSPAN_IS_PRIVATE":   private,
+				"KEYSPAN_REVEAL_NAMES": "true",
+			})
+
+			mustSucceed(t, res)
+			if strings.Contains(res.summary, "AWS_ACCESS_KEY_ID") {
+				t.Errorf("unknown visibility must mask names:\n%s", res.summary)
+			}
+		})
+	}
+}
+
+func TestEntrypointCommentNamesTheHeadCommit(t *testing.T) {
+	pr := prWithWorkflow(t)
+
+	res := runEntrypoint(t, pr, nil)
+
+	mustSucceed(t, res)
+	if !strings.Contains(res.summary, "Report for "+pr.head[:12]) {
+		t.Errorf("comment does not name head commit %s:\n%s", pr.head[:12], res.summary)
 	}
 }

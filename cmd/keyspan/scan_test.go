@@ -125,10 +125,10 @@ func TestScanCommandReportsSkippedFiles(t *testing.T) {
 	if !strings.HasSuffix(out.String(), "; 2 warning(s)\n") {
 		t.Fatalf("stdout = %q, want suffix %q", out.String(), "; 2 warning(s)\n")
 	}
-	if !strings.Contains(errOut.String(), "keyspan: warning: bad.yaml: not valid YAML") {
+	if !strings.Contains(errOut.String(), `keyspan: warning: "bad.yaml": not valid YAML`) {
 		t.Fatalf("stderr = %q, want bad.yaml warning", errOut.String())
 	}
-	if n := strings.Count(errOut.String(), ".github/workflows/broken.yml: not valid YAML"); n != 1 {
+	if n := strings.Count(errOut.String(), `".github/workflows/broken.yml": not valid YAML`); n != 1 {
 		t.Fatalf("broken.yml warned %d times, want 1; stderr = %q", n, errOut.String())
 	}
 }
@@ -151,5 +151,98 @@ func TestScanCommandMissingPathFails(t *testing.T) {
 	}
 	if got := exitCodeFor(err); got != 1 {
 		t.Fatalf("exit code = %d, want 1 (err = %v)", got, err)
+	}
+}
+
+// runScanCmd scans repo into a fresh DB and returns the open graph's secret
+// names, stdout and stderr.
+func runScanCmd(t *testing.T, repo string) (secrets map[string]bool, stdout, stderr string) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+	t.Cleanup(func() { flagDB = "./keyspan.db" })
+	root := newRootCmd()
+	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
+	root.SetOut(out)
+	root.SetErr(errOut)
+	root.SetArgs([]string{"--db", dbPath, "scan", repo})
+	if err := executeRoot(root); err != nil {
+		t.Fatalf("scan error = %v; stderr = %q", err, errOut.String())
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	g, err := st.LoadGraph()
+	if err != nil {
+		t.Fatalf("LoadGraph: %v", err)
+	}
+	secrets = map[string]bool{}
+	for _, n := range g.Nodes() {
+		if n.Type == "secret" {
+			secrets[n.Name] = true
+		}
+	}
+	return secrets, out.String(), errOut.String()
+}
+
+func TestScanCommandQuotesFileNamesInWarnings(t *testing.T) {
+	// Arrange: a file name that would start a GitHub workflow command.
+	repo := writeScanFixtureRepo(t)
+	name := "a\n::warning::x\n.yaml"
+	if err := os.WriteFile(filepath.Join(repo, name), []byte(": : :\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	// Act
+	_, _, stderr := runScanCmd(t, repo)
+
+	// Assert
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], `"a\n::warning::x\n.yaml"`) {
+		t.Fatalf("stderr = %q, want one warning line with the quoted name", stderr)
+	}
+	for _, line := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if strings.HasPrefix(line, "::") {
+			t.Fatalf("stderr has a line starting with ::, %q", stderr)
+		}
+	}
+}
+
+func TestScanCommandSkipsSymlinksAndKeepsScanning(t *testing.T) {
+	// Arrange: next to a good workflow and a good manifest, a dangling symlink
+	// and a symlink to a directory in each folder.
+	repo := writeScanFixtureRepo(t)
+	pod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: app\n      envFrom:\n        - secretRef:\n            name: k8s-good\n"
+	if err := os.MkdirAll(filepath.Join(repo, "k8s", "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "k8s", "pod.yaml"), []byte(pod), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	links := map[string]string{
+		".github/workflows/dangling.yml": "nowhere.yml",
+		".github/workflows/dir.yml":      "../../k8s/sub",
+		"k8s/dangling.yaml":              "nowhere.yaml",
+		"k8s/dir.yaml":                   "sub",
+	}
+	for link, target := range links {
+		if err := os.Symlink(target, filepath.Join(repo, link)); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+	}
+
+	// Act
+	secrets, _, stderr := runScanCmd(t, repo)
+
+	// Assert
+	if !secrets["DEPLOY_TOKEN"] || !secrets["k8s-good"] {
+		t.Errorf("secrets = %v, want DEPLOY_TOKEN and k8s-good", secrets)
+	}
+	for link := range links {
+		want := `keyspan: warning: "` + link + `": not a regular file`
+		if n := strings.Count(stderr, want); n != 1 {
+			t.Errorf("%q warned %d times, want 1; stderr = %q", link, n, stderr)
+		}
 	}
 }

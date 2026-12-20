@@ -45,13 +45,13 @@ runs:
       run: |
         set -euo pipefail
         cd "$GITHUB_ACTION_PATH/.."
-        go build -trimpath -o "$RUNNER_TEMP/keyspan" ./cmd/keyspan
-        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+        mkdir -p "$RUNNER_TEMP/keyspan-bin"
+        go build -trimpath -o "$RUNNER_TEMP/keyspan-bin/keyspan" ./cmd/keyspan
 
     - name: Scan and ingest
       shell: bash
       env:
-        KEYSPAN_BIN: ${{ runner.temp }}/keyspan
+        KEYSPAN_BIN: ${{ runner.temp }}/keyspan-bin/keyspan
         KEYSPAN_DB: ${{ inputs.db }}
         KEYSPAN_PATH: ${{ inputs.path }}
         KEYSPAN_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
@@ -66,14 +66,14 @@ runs:
     - name: Blast radius PR comment
       shell: bash
       env:
-        KEYSPAN_BIN: ${{ runner.temp }}/keyspan
+        KEYSPAN_BIN: ${{ runner.temp }}/keyspan-bin/keyspan
         KEYSPAN_DB: ${{ inputs.db }}
         KEYSPAN_PATH: ${{ inputs.path }}
         KEYSPAN_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
         KEYSPAN_REVEAL_NAMES: ${{ inputs.reveal-names }}
         KEYSPAN_INCLUDE_LOCATIONS: ${{ inputs.include-locations }}
         KEYSPAN_REPORT: ${{ inputs.report }}
-        KEYSPAN_IS_PUBLIC: ${{ github.event.repository.private == false }}
+        KEYSPAN_IS_PRIVATE: ${{ github.event.repository.private }}
         KEYSPAN_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         KEYSPAN_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         KEYSPAN_PR_NUMBER: ${{ github.event.pull_request.number }}
