@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -22,7 +23,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the expected PRAGMA user_version for this build.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // saltBytes is the length of the per-DB HMAC salt (256-bit).
 const saltBytes = 32
@@ -91,8 +92,8 @@ func ensureFile(path string) error {
 	return nil
 }
 
-// initSchema checks PRAGMA user_version: 0 -> create schema + set 1; 1 -> ok;
-// anything else -> refuse with a hint to delete the DB file.
+// initSchema checks PRAGMA user_version: 0 -> create schema + set schemaVersion;
+// schemaVersion -> ok; anything else -> refuse with a hint to delete the DB file.
 func initSchema(db *sql.DB) error {
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -168,44 +169,122 @@ func (s *Store) BeginRun(command string, inputs []string) (int64, error) {
 	return id, nil
 }
 
-// UpsertNode inserts or replaces a node by id.
-func (s *Store) UpsertNode(runID int64, n graph.Node) error {
-	attrs, err := json.Marshal(orEmptyMap(n.Attrs))
-	if err != nil {
-		return fmt.Errorf("marshal attrs: %w", err)
+// Source is one scanned folder or one ingested report. Key identifies it;
+// Label is the name users see, unique across the DB.
+type Source struct{ Key, Label string }
+
+// ErrLabelTaken reports that another source already holds a label.
+var ErrLabelTaken = errors.New("source label already taken")
+
+// SourceKey returns the key of the source labelled label, or "" if there is none.
+func (s *Store) SourceKey(label string) (string, error) {
+	var key string
+	err := s.db.QueryRow("SELECT key FROM sources WHERE label = ?", label).Scan(&key)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("read source %q: %w", label, err)
 	}
-	_, err = s.db.Exec(`
-		INSERT INTO nodes(id, type, name, fingerprint, attrs, last_run_id)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
-			type=excluded.type, name=excluded.name,
-			fingerprint=excluded.fingerprint, attrs=excluded.attrs,
-			last_run_id=excluded.last_run_id`,
-		n.ID, string(n.Type), n.Name, nullable(n.Fingerprint), string(attrs), runID,
-	)
+	return key, nil
+}
+
+// ReplaceSource replaces every node and edge src wrote before with nodes and
+// edges, in one transaction. A node repeated in nodes keeps its first name and
+// attributes and fills an empty fingerprint from a later copy. Every correlates
+// edge is deleted too, so none links to a removed node; callers recompute them
+// with ReplaceCorrelations.
+func (s *Store) ReplaceSource(runID int64, src Source, nodes []graph.Node, edges []graph.Edge) error {
+	tx, err := s.db.Begin()
 	if err != nil {
-		return fmt.Errorf("upsert node %s: %w", n.ID, err)
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := claimSource(tx, src); err != nil {
+		return err
+	}
+	for _, q := range []string{"DELETE FROM edges WHERE source = ?", "DELETE FROM nodes WHERE source = ?"} {
+		if _, err := tx.Exec(q, src.Key); err != nil {
+			return fmt.Errorf("clear source %s: %w", src.Key, err)
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM correlations"); err != nil {
+		return fmt.Errorf("clear correlates: %w", err)
+	}
+	if err := insertNodes(tx, runID, src.Key, nodes); err != nil {
+		return err
+	}
+	if err := insertEdges(tx, runID, src.Key, edges); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit source %s: %w", src.Key, err)
 	}
 	return nil
 }
 
-// UpsertEdge inserts or replaces an edge by id; FK enforcement rejects orphans.
-func (s *Store) UpsertEdge(runID int64, e graph.Edge) error {
-	prov, err := json.Marshal(e.Provenance)
-	if err != nil {
-		return fmt.Errorf("marshal provenance: %w", err)
+// claimSource records src, or returns ErrLabelTaken if another source holds its label.
+func claimSource(tx *sql.Tx, src Source) error {
+	var key string
+	err := tx.QueryRow("SELECT key FROM sources WHERE label = ?", src.Label).Scan(&key)
+	switch {
+	case err == nil && key != src.Key:
+		return fmt.Errorf("%w: %q belongs to %s", ErrLabelTaken, src.Label, key)
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("read source %q: %w", src.Label, err)
 	}
-	_, err = s.db.Exec(`
-		INSERT INTO edges(id, src, dst, type, direction, confidence, provenance, last_run_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
+	if _, err := tx.Exec(`
+		INSERT INTO sources(key, label) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET label = excluded.label`,
+		src.Key, src.Label,
+	); err != nil {
+		return fmt.Errorf("store source %s: %w", src.Key, err)
+	}
+	return nil
+}
+
+func insertNodes(tx *sql.Tx, runID int64, source string, nodes []graph.Node) error {
+	stmt, err := tx.Prepare(`
+		INSERT INTO nodes(source, id, type, name, fingerprint, attrs, last_run_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(source, id) DO UPDATE SET
+			fingerprint = COALESCE(nodes.fingerprint, excluded.fingerprint)`)
+	if err != nil {
+		return fmt.Errorf("prepare nodes: %w", err)
+	}
+	defer stmt.Close()
+	for _, n := range nodes {
+		attrs, err := json.Marshal(orEmptyMap(n.Attrs))
+		if err != nil {
+			return fmt.Errorf("marshal attrs: %w", err)
+		}
+		if _, err := stmt.Exec(source, n.ID, string(n.Type), n.Name, nullable(n.Fingerprint), string(attrs), runID); err != nil {
+			return fmt.Errorf("insert node %s: %w", n.ID, err)
+		}
+	}
+	return nil
+}
+
+// insertEdges writes edges; a repeated edge ID keeps the last copy, and foreign
+// keys reject an edge whose ends are not nodes of the same source.
+func insertEdges(tx *sql.Tx, runID int64, source string, edges []graph.Edge) error {
+	stmt, err := tx.Prepare(`
+		INSERT INTO edges(source, id, src, dst, type, direction, confidence, provenance, last_run_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(source, id) DO UPDATE SET
 			src=excluded.src, dst=excluded.dst, type=excluded.type,
 			direction=excluded.direction, confidence=excluded.confidence,
-			provenance=excluded.provenance, last_run_id=excluded.last_run_id`,
-		e.ID, e.Src, e.Dst, string(e.Type), string(e.Direction), e.Confidence, string(prov), runID,
-	)
+			provenance=excluded.provenance`)
 	if err != nil {
-		return fmt.Errorf("upsert edge %s: %w", e.ID, err)
+		return fmt.Errorf("prepare edges: %w", err)
+	}
+	defer stmt.Close()
+	for _, e := range edges {
+		prov, err := json.Marshal(e.Provenance)
+		if err != nil {
+			return fmt.Errorf("marshal provenance: %w", err)
+		}
+		if _, err := stmt.Exec(source, e.ID, e.Src, e.Dst, string(e.Type), string(e.Direction), e.Confidence, string(prov), runID); err != nil {
+			return fmt.Errorf("insert edge %s: %w", e.ID, err)
+		}
 	}
 	return nil
 }
@@ -218,7 +297,7 @@ func (s *Store) ReplaceCorrelations(runID int64, edges []graph.Edge) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec("DELETE FROM edges WHERE type = ?", string(graph.EdgeCorrelates)); err != nil {
+	if _, err := tx.Exec("DELETE FROM correlations"); err != nil {
 		return fmt.Errorf("clear correlates: %w", err)
 	}
 	for _, e := range edges {
@@ -227,7 +306,7 @@ func (s *Store) ReplaceCorrelations(runID int64, edges []graph.Edge) error {
 			return fmt.Errorf("marshal provenance: %w", merr)
 		}
 		if _, err := tx.Exec(`
-			INSERT INTO edges(id, src, dst, type, direction, confidence, provenance, last_run_id)
+			INSERT INTO correlations(id, src, dst, type, direction, confidence, provenance, last_run_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			e.ID, e.Src, e.Dst, string(e.Type), string(e.Direction), e.Confidence, string(prov), runID,
 		); err != nil {
@@ -240,45 +319,73 @@ func (s *Store) ReplaceCorrelations(runID int64, edges []graph.Edge) error {
 	return nil
 }
 
-// LoadGraph reads all nodes and edges into an in-memory graph.
+// LoadGraph reads all nodes, edges and correlations into an in-memory graph.
+// When several sources hold the same node or edge ID, the row from the source
+// whose key sorts first wins.
 func (s *Store) LoadGraph() (*graph.Graph, error) {
 	g := graph.New()
-
-	nodeRows, err := s.db.Query("SELECT id, type, name, fingerprint, attrs FROM nodes")
-	if err != nil {
-		return nil, fmt.Errorf("query nodes: %w", err)
+	if err := loadNodes(s.db, g); err != nil {
+		return nil, err
 	}
-	defer nodeRows.Close()
-	for nodeRows.Next() {
+	seen := map[string]bool{}
+	for _, q := range []string{
+		"SELECT id, src, dst, type, direction, confidence, provenance FROM edges ORDER BY id, source",
+		"SELECT id, src, dst, type, direction, confidence, provenance FROM correlations ORDER BY id",
+	} {
+		if err := loadEdges(s.db, g, q, seen); err != nil {
+			return nil, err
+		}
+	}
+	return g, nil
+}
+
+func loadNodes(db *sql.DB, g *graph.Graph) error {
+	rows, err := db.Query("SELECT id, type, name, fingerprint, attrs FROM nodes ORDER BY id, source")
+	if err != nil {
+		return fmt.Errorf("query nodes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
 		var id, typ, name, attrs string
 		var fp sql.NullString
-		if err := nodeRows.Scan(&id, &typ, &name, &fp, &attrs); err != nil {
-			return nil, fmt.Errorf("scan node: %w", err)
+		if err := rows.Scan(&id, &typ, &name, &fp, &attrs); err != nil {
+			return fmt.Errorf("scan node: %w", err)
+		}
+		if _, ok := g.Node(id); ok {
+			continue
 		}
 		m := map[string]string{}
 		if err := json.Unmarshal([]byte(attrs), &m); err != nil {
-			return nil, fmt.Errorf("unmarshal attrs for %s: %w", id, err)
+			return fmt.Errorf("unmarshal attrs for %s: %w", id, err)
 		}
 		g.AddNode(graph.Node{ID: id, Type: graph.NodeType(typ), Name: name, Fingerprint: fp.String, Attrs: m})
 	}
-	if err := nodeRows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate nodes: %w", err)
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate nodes: %w", err)
 	}
+	return nil
+}
 
-	edgeRows, err := s.db.Query("SELECT id, src, dst, type, direction, confidence, provenance FROM edges")
+// loadEdges adds the edges query returns, skipping IDs already in seen.
+func loadEdges(db *sql.DB, g *graph.Graph, query string, seen map[string]bool) error {
+	rows, err := db.Query(query)
 	if err != nil {
-		return nil, fmt.Errorf("query edges: %w", err)
+		return fmt.Errorf("query edges: %w", err)
 	}
-	defer edgeRows.Close()
-	for edgeRows.Next() {
+	defer rows.Close()
+	for rows.Next() {
 		var id, src, dst, typ, dir, prov string
 		var conf float64
-		if err := edgeRows.Scan(&id, &src, &dst, &typ, &dir, &conf, &prov); err != nil {
-			return nil, fmt.Errorf("scan edge: %w", err)
+		if err := rows.Scan(&id, &src, &dst, &typ, &dir, &conf, &prov); err != nil {
+			return fmt.Errorf("scan edge: %w", err)
 		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		var p graph.Provenance
 		if err := json.Unmarshal([]byte(prov), &p); err != nil {
-			return nil, fmt.Errorf("unmarshal provenance for %s: %w", id, err)
+			return fmt.Errorf("unmarshal provenance for %s: %w", id, err)
 		}
 		g.AddEdge(graph.Edge{
 			ID: id, Src: src, Dst: dst,
@@ -286,11 +393,10 @@ func (s *Store) LoadGraph() (*graph.Graph, error) {
 			Confidence: conf, Provenance: p,
 		})
 	}
-	if err := edgeRows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate edges: %w", err)
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate edges: %w", err)
 	}
-
-	return g, nil
+	return nil
 }
 
 // Close closes the underlying DB.

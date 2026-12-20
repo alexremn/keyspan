@@ -5,6 +5,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,47 @@ func storeConsumerNode(key string) graph.Node {
 		Name:  key,
 		Attrs: map[string]string{},
 	}
+}
+
+var (
+	srcA = Source{Key: "scan:/x/a/api", Label: "api"}
+	srcB = Source{Key: "scan:/x/b/web", Label: "web"}
+)
+
+func storeRefEdge(consumer, secret graph.Node) graph.Edge {
+	return graph.Edge{
+		ID:         graph.EdgeID(consumer.ID, secret.ID, graph.EdgeReferences),
+		Src:        consumer.ID,
+		Dst:        secret.ID,
+		Type:       graph.EdgeReferences,
+		Direction:  graph.Directed,
+		Confidence: 1.0,
+		Provenance: graph.Provenance{RuleID: "structural", Evidence: []string{"references secrets.AWS_KEY"}},
+	}
+}
+
+// storeOpenRun opens a fresh store and begins a run.
+func storeOpenRun(t *testing.T) (*Store, int64) {
+	t.Helper()
+	s, err := Open(storeTempDB(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	runID, err := s.BeginRun("scan", []string{"x"})
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	return s, runID
+}
+
+func storeLoad(t *testing.T, s *Store) *graph.Graph {
+	t.Helper()
+	g, err := s.LoadGraph()
+	if err != nil {
+		t.Fatalf("LoadGraph: %v", err)
+	}
+	return g
 }
 
 func TestStoreOpenCreatesFileWith0600(t *testing.T) {
@@ -175,24 +217,9 @@ func TestStoreRoundTripNodesAndEdges(t *testing.T) {
 
 	secret := storeSecretNode("aws_key", "fp123")
 	consumer := storeConsumerNode("gha:ci.yml#build.deploy")
-	if err := s.UpsertNode(runID, secret); err != nil {
-		t.Fatalf("upsert secret: %v", err)
-	}
-	if err := s.UpsertNode(runID, consumer); err != nil {
-		t.Fatalf("upsert consumer: %v", err)
-	}
-
-	edge := graph.Edge{
-		ID:         graph.EdgeID(consumer.ID, secret.ID, graph.EdgeReferences),
-		Src:        consumer.ID,
-		Dst:        secret.ID,
-		Type:       graph.EdgeReferences,
-		Direction:  graph.Directed,
-		Confidence: 1.0,
-		Provenance: graph.Provenance{RuleID: "structural", Evidence: []string{"references secrets.AWS_KEY"}},
-	}
-	if err := s.UpsertEdge(runID, edge); err != nil {
-		t.Fatalf("upsert edge: %v", err)
+	edge := storeRefEdge(consumer, secret)
+	if err := s.ReplaceSource(runID, srcA, []graph.Node{secret, consumer}, []graph.Edge{edge}); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
 	}
 
 	g, err := s.LoadGraph()
@@ -214,46 +241,21 @@ func TestStoreRoundTripNodesAndEdges(t *testing.T) {
 	}
 }
 
-func TestStoreUpsertNodeIdempotent(t *testing.T) {
-	path := storeTempDB(t)
-	s, _ := Open(path)
-	defer s.Close()
-	runID, _ := s.BeginRun("scan", []string{"x"})
-
-	n := storeSecretNode("dup", "")
-	_ = s.UpsertNode(runID, n)
-	n2 := n
-	n2.Name = "dup-updated"
-	if err := s.UpsertNode(runID, n2); err != nil {
-		t.Fatalf("second upsert: %v", err)
-	}
-
-	g, _ := s.LoadGraph()
-	if len(g.Nodes()) != 1 {
-		t.Fatalf("nodes = %d, want 1 after idempotent upsert", len(g.Nodes()))
-	}
-	got, _ := g.Node(n.ID)
-	if got.Name != "dup-updated" {
-		t.Errorf("upsert did not update name: %q", got.Name)
-	}
-}
-
 func TestStoreOrphanEdgeRejectedByFK(t *testing.T) {
 	path := storeTempDB(t)
 	s, _ := Open(path)
 	defer s.Close()
 	runID, _ := s.BeginRun("scan", []string{"x"})
 
-	// Edge referencing non-existent nodes must fail foreign-key enforcement.
-	orphan := graph.Edge{
-		ID:        graph.EdgeID("ghost-src", "ghost-dst", graph.EdgeReferences),
-		Src:       "ghost-src",
-		Dst:       "ghost-dst",
-		Type:      graph.EdgeReferences,
-		Direction: graph.Directed,
-	}
-	if err := s.UpsertEdge(runID, orphan); err == nil {
+	// Edge referencing nodes missing from its source must fail foreign-key
+	// enforcement, and the whole call must write nothing.
+	kept := storeSecretNode("kept", "")
+	orphan := storeRefEdge(storeConsumerNode("ghost"), storeSecretNode("ghost", ""))
+	if err := s.ReplaceSource(runID, srcA, []graph.Node{kept}, []graph.Edge{orphan}); err == nil {
 		t.Fatal("expected FK violation for orphan edge, got nil")
+	}
+	if g := storeLoad(t, s); len(g.Nodes()) != 0 {
+		t.Errorf("nodes = %d after a failed ReplaceSource, want 0", len(g.Nodes()))
 	}
 }
 
@@ -265,8 +267,9 @@ func TestStoreReplaceCorrelations(t *testing.T) {
 
 	a := storeSecretNode("a", "")
 	b := storeSecretNode("b", "")
-	_ = s.UpsertNode(runID, a)
-	_ = s.UpsertNode(runID, b)
+	if err := s.ReplaceSource(runID, srcA, []graph.Node{a, b}, nil); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
+	}
 
 	corr := graph.Edge{
 		ID:         graph.EdgeID(a.ID, b.ID, graph.EdgeCorrelates),
@@ -315,5 +318,121 @@ func TestStoreUserVersionMismatchErrors(t *testing.T) {
 		t.Fatal("expected user_version mismatch error")
 	} else if got := err.Error(); !strings.Contains(got, "delete the DB file") {
 		t.Errorf("error %q should say to delete the DB file", got)
+	}
+}
+
+func TestReplaceSourceRemovesOldRows(t *testing.T) {
+	// Arrange: source A holds two secrets and a consumer; source B holds one secret.
+	s, runID := storeOpenRun(t)
+	kept, dropped := storeSecretNode("kept", ""), storeSecretNode("dropped", "")
+	consumer := storeConsumerNode("gha:ci.yml#build.deploy")
+	first := []graph.Node{kept, dropped, consumer}
+	if err := s.ReplaceSource(runID, srcA, first, []graph.Edge{storeRefEdge(consumer, dropped)}); err != nil {
+		t.Fatalf("ReplaceSource A: %v", err)
+	}
+	other := storeSecretNode("other", "")
+	if err := s.ReplaceSource(runID, srcB, []graph.Node{other}, nil); err != nil {
+		t.Fatalf("ReplaceSource B: %v", err)
+	}
+
+	// Act: replace A with only the kept secret.
+	if err := s.ReplaceSource(runID, srcA, []graph.Node{kept}, nil); err != nil {
+		t.Fatalf("ReplaceSource A again: %v", err)
+	}
+
+	// Assert
+	g := storeLoad(t, s)
+	for _, n := range []graph.Node{kept, other} {
+		if _, ok := g.Node(n.ID); !ok {
+			t.Errorf("node %s missing, want it kept", n.Name)
+		}
+	}
+	for _, n := range []graph.Node{dropped, consumer} {
+		if _, ok := g.Node(n.ID); ok {
+			t.Errorf("node %s still present, want it removed", n.Name)
+		}
+	}
+	if len(g.Edges()) != 0 {
+		t.Errorf("edges = %d, want 0", len(g.Edges()))
+	}
+}
+
+func TestReplaceSourceKeepsFingerprint(t *testing.T) {
+	withFP := storeSecretNode("dup", "fp123")
+	withoutFP := storeSecretNode("dup", "")
+	withoutFP.Name = "dup-second"
+	withoutFP.Attrs = map[string]string{"surface": "second"}
+	for name, nodes := range map[string][]graph.Node{
+		"fingerprint first": {withFP, withoutFP},
+		"fingerprint last":  {withoutFP, withFP},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			s, runID := storeOpenRun(t)
+
+			// Act
+			if err := s.ReplaceSource(runID, srcA, nodes, nil); err != nil {
+				t.Fatalf("ReplaceSource: %v", err)
+			}
+
+			// Assert: the first copy's name and attributes, and the fingerprint.
+			g := storeLoad(t, s)
+			got, ok := g.Node(withFP.ID)
+			if !ok || len(g.Nodes()) != 1 {
+				t.Fatalf("nodes = %d, want the one node", len(g.Nodes()))
+			}
+			if got.Fingerprint != "fp123" {
+				t.Errorf("fingerprint = %q, want fp123", got.Fingerprint)
+			}
+			if got.Name != nodes[0].Name || got.Attrs["surface"] != nodes[0].Attrs["surface"] {
+				t.Errorf("node = %+v, want the first copy's name and attrs", got)
+			}
+		})
+	}
+}
+
+func TestReplaceSourceRejectsDuplicateLabel(t *testing.T) {
+	// Arrange
+	s, runID := storeOpenRun(t)
+	stored := storeSecretNode("stored", "")
+	if err := s.ReplaceSource(runID, srcA, []graph.Node{stored}, nil); err != nil {
+		t.Fatalf("ReplaceSource A: %v", err)
+	}
+	sameLabel := Source{Key: "scan:/x/b/api", Label: srcA.Label}
+
+	// Act
+	err := s.ReplaceSource(runID, sameLabel, []graph.Node{storeSecretNode("new", "")}, nil)
+
+	// Assert
+	if !errors.Is(err, ErrLabelTaken) {
+		t.Fatalf("err = %v, want ErrLabelTaken", err)
+	}
+	g := storeLoad(t, s)
+	if _, ok := g.Node(stored.ID); !ok || len(g.Nodes()) != 1 {
+		t.Errorf("nodes = %v, want only the stored node", g.Nodes())
+	}
+	if key, err := s.SourceKey(srcA.Label); err != nil || key != srcA.Key {
+		t.Errorf("SourceKey = %q, %v; want %q", key, err, srcA.Key)
+	}
+}
+
+func TestStoreRejectsVersionOneDatabase(t *testing.T) {
+	// Arrange: a DB written by a build with schema version 1.
+	path := storeTempDB(t)
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("raw open: %v", err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatalf("set version: %v", err)
+	}
+	db.Close()
+
+	// Act
+	_, err = Open(path)
+
+	// Assert
+	if err == nil || !strings.Contains(err.Error(), "delete the DB file") {
+		t.Fatalf("err = %v, want it to say to delete the DB file", err)
 	}
 }

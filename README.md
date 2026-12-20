@@ -117,7 +117,7 @@ gh attestation verify keyspan_<version>_linux_amd64.tar.gz \
 ## CLI
 
 ```text
-keyspan scan <path...>                 populate/upsert graph from GHA + k8s surfaces
+keyspan scan [--name NAME] <path...>   populate the graph from GHA + k8s surfaces; a rescan replaces the path's rows
 keyspan ingest gitleaks <report.json>
 keyspan ingest trufflehog <report.json>
 keyspan recorrelate                    recompute correlation over the current graph
