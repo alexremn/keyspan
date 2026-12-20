@@ -203,3 +203,19 @@ func TestActionRunScriptsUseNoInlineExpressions(t *testing.T) {
 		}
 	}
 }
+
+// Both scans must store the repo under one name, or the IDs the entrypoint
+// reads from its scan of the changed files miss the full DB.
+func TestActionScansUnderTheRepositoryName(t *testing.T) {
+	for _, s := range loadManifest(t).Runs.Steps {
+		if s.Name == "Build keyspan" {
+			continue
+		}
+		if got := s.Env["KEYSPAN_NAME"]; got != "${{ github.repository }}" {
+			t.Errorf("step %q KEYSPAN_NAME = %q, want github.repository", s.Name, got)
+		}
+		if s.Name == "Scan and ingest" && !strings.Contains(s.Run, `scan --name "$KEYSPAN_NAME"`) {
+			t.Errorf("scan step does not pass --name: %s", s.Run)
+		}
+	}
+}

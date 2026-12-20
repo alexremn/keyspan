@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored under its base name; two different folders with one name are refused
   (exit 2) unless one is given its own with `scan --name`. A `scan` or `ingest`
   that fails leaves the database as it was.
+- **Breaking:** every node ID changes. Secrets are now scoped by where they
+  live: a GitHub secret by its repository, a Kubernetes Secret by its repository
+  and namespace, and a backend key by its repository and secret store.
+  Same-named secrets in different repositories, namespaces or stores are no
+  longer merged into one node; they are linked by `name-match` at 0.55 instead,
+  as are a GitHub and a Kubernetes secret with the same name. A manifest without
+  `metadata.namespace` no longer counts as `default` and gets no namespace owner.
+  Workflow and CODEOWNERS consumers are scoped by repository too. `list --format
+  json` now fills `repo`, `surface` and `namespace`, and `blast-radius` prints a
+  `repo:` line per consumer when the consumers span several repositories. The
+  GitHub Action scans under the repository's name (`github.repository`).
 
 ### Fixed
 

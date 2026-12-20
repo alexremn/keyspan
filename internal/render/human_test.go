@@ -154,3 +154,53 @@ func TestHumanRenderOmitsOwnersLineWhenEmpty(t *testing.T) {
 		t.Fatalf("expected no owners line when Owners is empty:\n%s", out)
 	}
 }
+
+// humanResultInRepos returns a result with one consumer per repo given.
+func humanResultInRepos(repos ...string) graph.QueryResult {
+	start := graph.Node{ID: "s1", Type: graph.NodeSecret, Name: "TOKEN"}
+	r := graph.QueryResult{Start: start, Cluster: []graph.Node{start}}
+	for i, repo := range repos {
+		r.Consumers = append(r.Consumers, graph.ConsumerHit{
+			Node: graph.Node{
+				ID: "c" + repo + string(rune('0'+i)), Type: graph.NodeConsumer,
+				Name: "gha:.github/workflows/ci.yml#build.deploy", Attrs: map[string]string{"repo": repo},
+			},
+			Confidence: 1.0,
+			Band:       graph.BandHigh,
+		})
+	}
+	return r
+}
+
+func TestHumanRenderNamesReposWhenSeveral(t *testing.T) {
+	tests := []struct {
+		name  string
+		repos []string
+		want  []string
+	}{
+		{"one repo", []string{"shop", "shop"}, nil},
+		{"two repos", []string{"shop", "billing"}, []string{"  │    repo: shop\n", "  │    repo: billing\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			var buf bytes.Buffer
+
+			// Act
+			if err := (&humanRenderer{}).Render(&buf, humanResultInRepos(tt.repos...), Options{}); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+
+			// Assert
+			out := buf.String()
+			if got := strings.Count(out, "repo: "); got != len(tt.want) {
+				t.Errorf("repo lines = %d, want %d:\n%s", got, len(tt.want), out)
+			}
+			for _, line := range tt.want {
+				if !strings.Contains(out, line) {
+					t.Errorf("missing %q:\n%s", line, out)
+				}
+			}
+		})
+	}
+}

@@ -124,3 +124,28 @@ func TestCodeownersScanMissingFileIsNoOp(t *testing.T) {
 		t.Fatalf("expected empty result, got %d nodes / %d edges", len(nodes), len(edges))
 	}
 }
+
+func TestCodeownersPathIsScopedByRepo(t *testing.T) {
+	// Arrange
+	root := openRoot(t, "testdata/gha/repo")
+
+	// Act
+	a, _ := scanCodeowners(root, ScanOptions{Repo: "a"})
+	b, _ := scanCodeowners(root, ScanOptions{Repo: "b"})
+
+	// Assert: one pattern gives a node per repo, with the same name.
+	paths := map[string]graph.Node{}
+	for _, n := range append(a, b...) {
+		if n.Type == graph.NodeConsumer && n.Attrs["pattern"] == "*" {
+			paths[n.ID] = n
+		}
+	}
+	if len(paths) != 2 {
+		t.Fatalf("nodes for pattern * = %v, want one per repo", paths)
+	}
+	for _, n := range paths {
+		if n.Name != "path:*" || (n.Attrs["repo"] != "a" && n.Attrs["repo"] != "b") {
+			t.Errorf("node = %+v, want name path:* and repo a or b", n)
+		}
+	}
+}

@@ -1,41 +1,54 @@
 {
   "start": {
-    "id": "c337e4df770b07b41d8737d870b20cea",
+    "id": "775babeeb35a89a08ff14c530294527c",
     "type": "secret",
     "name": "DATABASE_PASSWORD",
-    "attrs": {}
+    "attrs": {
+      "repo": "repo",
+      "surface": "gha"
+    }
   },
   "cluster": [
     {
-      "id": "111cbce69a1da183828d4ffc68592370",
+      "id": "365edb8eaf02861d4fc4d81ebb2d733e",
       "type": "secret",
       "name": "database-password",
-      "attrs": {}
+      "attrs": {
+        "namespace": "prod",
+        "repo": "repo",
+        "surface": "k8s"
+      }
     },
     {
-      "id": "c337e4df770b07b41d8737d870b20cea",
+      "id": "775babeeb35a89a08ff14c530294527c",
       "type": "secret",
       "name": "DATABASE_PASSWORD",
-      "attrs": {}
+      "attrs": {
+        "repo": "repo",
+        "surface": "gha"
+      }
     },
     {
-      "id": "e036d4a97a2f6e6620ed88ee2c2d3f36",
+      "id": "c5ebaabbc43d9fc3a39c6bcf48f91d54",
       "type": "secret",
       "name": "prod/database/password",
       "attrs": {
-        "backend_key": "prod/database/password"
+        "backend_key": "prod/database/password",
+        "repo": "repo",
+        "surface": "store"
       }
     }
   ],
   "consumers": [
     {
       "node": {
-        "id": "84234d3d8741cf3b17e8822b4fa72710",
+        "id": "fac70df0fd68cce883a4b2579288b824",
         "type": "consumer",
         "name": "gha:.github/workflows/ci.yml#build",
         "attrs": {
           "file": ".github/workflows/ci.yml",
           "job": "build",
+          "repo": "repo",
           "surface": "gha"
         }
       },
@@ -43,9 +56,9 @@
       "band": "high",
       "chain": [
         {
-          "id": "1ea39fafabdbfb274ac302934d22bd79",
-          "src": "84234d3d8741cf3b17e8822b4fa72710",
-          "dst": "c337e4df770b07b41d8737d870b20cea",
+          "id": "64db0cee29044b37941eeb91dcd350cb",
+          "src": "fac70df0fd68cce883a4b2579288b824",
+          "dst": "775babeeb35a89a08ff14c530294527c",
           "type": "references",
           "direction": "directed",
           "confidence": 1,
@@ -64,12 +77,13 @@
     },
     {
       "node": {
-        "id": "ce7421481fb37aed80e5b992a0af62b9",
+        "id": "85b4d136fc320a3da7595a1c88d94c01",
         "type": "consumer",
         "name": "gha:.github/workflows/ci.yml#build.migrate",
         "attrs": {
           "file": ".github/workflows/ci.yml",
           "job": "build",
+          "repo": "repo",
           "step": "migrate",
           "surface": "gha"
         }
@@ -78,9 +92,9 @@
       "band": "high",
       "chain": [
         {
-          "id": "6dcc229219429c69f22b97d44d7cab97",
-          "src": "ce7421481fb37aed80e5b992a0af62b9",
-          "dst": "c337e4df770b07b41d8737d870b20cea",
+          "id": "211b524499793fecf7fcb8855e9bb937",
+          "src": "85b4d136fc320a3da7595a1c88d94c01",
+          "dst": "775babeeb35a89a08ff14c530294527c",
           "type": "references",
           "direction": "directed",
           "confidence": 1,
@@ -99,13 +113,14 @@
     },
     {
       "node": {
-        "id": "ea8d0b8db0f16ef2faafaa1a7477ce43",
+        "id": "6766c61faca49e301646d45b48526a5a",
         "type": "consumer",
         "name": "prod/Deployment/api [api]",
         "attrs": {
           "container": "api",
           "kind": "Deployment",
           "namespace": "prod",
+          "repo": "repo",
           "surface": "k8s"
         }
       },
@@ -113,16 +128,16 @@
       "band": "low",
       "chain": [
         {
-          "id": "270bf38c49bda9e9decb832af08cdbd8",
-          "src": "ea8d0b8db0f16ef2faafaa1a7477ce43",
-          "dst": "111cbce69a1da183828d4ffc68592370",
-          "type": "injects",
+          "id": "79fc905d88db1d47387741154d959041",
+          "src": "6766c61faca49e301646d45b48526a5a",
+          "dst": "365edb8eaf02861d4fc4d81ebb2d733e",
+          "type": "mounts",
           "direction": "directed",
           "confidence": 1,
           "provenance": {
-            "rule_id": "injects",
+            "rule_id": "mounts",
             "evidence": [
-              "secretKeyRef"
+              "volume.secret"
             ],
             "matched_tokens": [
               "database-password"
@@ -143,13 +158,14 @@
     },
     {
       "node": {
-        "id": "e732de264a6b7a2823a9c1a6b1aff6d6",
+        "id": "59ad780a78ca966649e717495a1df8fb",
         "type": "consumer",
         "name": "prod/ExternalSecret/db-credentials",
         "attrs": {
           "kind": "ExternalSecret",
           "namespace": "prod",
           "remote_ref_keys": "prod/database/password",
+          "repo": "repo",
           "surface": "k8s",
           "target": "database-password"
         }
@@ -158,19 +174,19 @@
       "band": "low",
       "chain": [
         {
-          "id": "511db1df3ff97839895436bd45c7e99c",
-          "src": "e732de264a6b7a2823a9c1a6b1aff6d6",
-          "dst": "e036d4a97a2f6e6620ed88ee2c2d3f36",
-          "type": "references",
+          "id": "52ad93f9120668d6621351e965fa17d0",
+          "src": "59ad780a78ca966649e717495a1df8fb",
+          "dst": "365edb8eaf02861d4fc4d81ebb2d733e",
+          "type": "syncs",
           "direction": "directed",
           "confidence": 1,
           "provenance": {
-            "rule_id": "references",
+            "rule_id": "syncs",
             "evidence": [
-              "spec.data[].remoteRef.key"
+              "spec.target.name"
             ],
             "matched_tokens": [
-              "prod/database/password"
+              "database-password"
             ]
           }
         }

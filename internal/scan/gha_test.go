@@ -41,7 +41,7 @@ func TestGHAScannerName(t *testing.T) {
 
 func TestGHAScannerDirectSecretReference(t *testing.T) {
 	// Arrange
-	s := newGHAScanner(ScanOptions{})
+	s := newGHAScanner(ScanOptions{Repo: "r"})
 
 	// Act
 	nodes, edges, err := s.Scan(context.Background(), "testdata/gha/repo")
@@ -51,7 +51,7 @@ func TestGHAScannerDirectSecretReference(t *testing.T) {
 
 	// Assert: consumer node for the deploy step exists, per FIXED canonicalKey form.
 	relpath := ".github/workflows/ci.yml"
-	consumerKey := "gha:" + relpath + "#build.deploy"
+	consumerKey := "gha:r/" + relpath + "#build.deploy"
 	consumerID := graph.NodeID(graph.NodeConsumer, consumerKey)
 	consumer, ok := ghaNodeByID(nodes, consumerID)
 	if !ok {
@@ -61,9 +61,9 @@ func TestGHAScannerDirectSecretReference(t *testing.T) {
 		t.Fatalf("consumer.Type = %q, want %q", consumer.Type, graph.NodeConsumer)
 	}
 
-	// Secret node for DEPLOY_TOKEN, keyed by identity-canonical name.
+	// Secret node for DEPLOY_TOKEN, keyed by repo and identity-canonical name.
 	secretName := normalize.IdentityName("DEPLOY_TOKEN")
-	secretID := graph.NodeID(graph.NodeSecret, secretName)
+	secretID := graph.NodeID(graph.NodeSecret, "gha:r/"+secretName)
 	if _, ok := ghaNodeByID(nodes, secretID); !ok {
 		t.Fatalf("secret node for DEPLOY_TOKEN (id %q) not found", secretID)
 	}
@@ -94,7 +94,7 @@ func TestGHAScannerDirectSecretReference(t *testing.T) {
 
 	// Second secret in the same step.
 	awsName := normalize.IdentityName("AWS_ACCESS_KEY_ID")
-	awsID := graph.NodeID(graph.NodeSecret, awsName)
+	awsID := graph.NodeID(graph.NodeSecret, "gha:r/"+awsName)
 	if _, ok := ghaFindEdge(edges, consumerID, awsID, graph.EdgeReferences); !ok {
 		t.Fatalf("references edge to AWS_ACCESS_KEY_ID not found")
 	}
@@ -102,7 +102,7 @@ func TestGHAScannerDirectSecretReference(t *testing.T) {
 
 func TestGHAScannerStepWithoutSecretsHasNoEdge(t *testing.T) {
 	// Arrange
-	s := newGHAScanner(ScanOptions{})
+	s := newGHAScanner(ScanOptions{Repo: "r"})
 
 	// Act
 	_, edges, err := s.Scan(context.Background(), "testdata/gha/repo")
@@ -111,7 +111,7 @@ func TestGHAScannerStepWithoutSecretsHasNoEdge(t *testing.T) {
 	}
 
 	// Assert: the "checkout" step references nothing, so its consumer has no references edge.
-	checkoutKey := "gha:.github/workflows/ci.yml#build.checkout"
+	checkoutKey := "gha:r/.github/workflows/ci.yml#build.checkout"
 	checkoutID := graph.NodeID(graph.NodeConsumer, checkoutKey)
 	for _, e := range edges {
 		if e.Src == checkoutID && e.Type == graph.EdgeReferences {
@@ -122,7 +122,7 @@ func TestGHAScannerStepWithoutSecretsHasNoEdge(t *testing.T) {
 
 func TestGHAScannerEnvIndirectionOneHop(t *testing.T) {
 	// Arrange
-	s := newGHAScanner(ScanOptions{})
+	s := newGHAScanner(ScanOptions{Repo: "r"})
 
 	// Act
 	_, edges, err := s.Scan(context.Background(), "testdata/gha/repo")
@@ -130,23 +130,23 @@ func TestGHAScannerEnvIndirectionOneHop(t *testing.T) {
 		t.Fatalf("Scan() error = %v", err)
 	}
 
-	consumerKey := "gha:.github/workflows/env.yml#release.publish"
+	consumerKey := "gha:r/.github/workflows/env.yml#release.publish"
 	consumerID := graph.NodeID(graph.NodeConsumer, consumerKey)
 
 	// Step-scoped env: STEP_KEY = secrets.STEP_SECRET, used via ${{ env.STEP_KEY }}.
-	stepSecretID := graph.NodeID(graph.NodeSecret, normalize.IdentityName("STEP_SECRET"))
+	stepSecretID := graph.NodeID(graph.NodeSecret, "gha:r/"+normalize.IdentityName("STEP_SECRET"))
 	if _, ok := ghaFindEdge(edges, consumerID, stepSecretID, graph.EdgeReferences); !ok {
 		t.Fatalf("expected references edge for env-indirect STEP_SECRET")
 	}
 
 	// Job-scoped env: JOB_KEY = secrets.JOB_SECRET, used via ${{ env.JOB_KEY }}.
-	jobSecretID := graph.NodeID(graph.NodeSecret, normalize.IdentityName("JOB_SECRET"))
+	jobSecretID := graph.NodeID(graph.NodeSecret, "gha:r/"+normalize.IdentityName("JOB_SECRET"))
 	if _, ok := ghaFindEdge(edges, consumerID, jobSecretID, graph.EdgeReferences); !ok {
 		t.Fatalf("expected references edge for env-indirect JOB_SECRET")
 	}
 
 	// Workflow-scoped env: GLOBAL_TOKEN = secrets.GLOBAL_SECRET, used via ${{ env.GLOBAL_TOKEN }}.
-	globalSecretID := graph.NodeID(graph.NodeSecret, normalize.IdentityName("GLOBAL_SECRET"))
+	globalSecretID := graph.NodeID(graph.NodeSecret, "gha:r/"+normalize.IdentityName("GLOBAL_SECRET"))
 	if _, ok := ghaFindEdge(edges, consumerID, globalSecretID, graph.EdgeReferences); !ok {
 		t.Fatalf("expected references edge for env-indirect GLOBAL_SECRET")
 	}
@@ -160,7 +160,7 @@ func TestGHAScannerEnvIndirectionOneHop(t *testing.T) {
 
 func TestGHAScannerEnvIndirectionUnresolvedKeyNoEdge(t *testing.T) {
 	// Arrange
-	s := newGHAScanner(ScanOptions{})
+	s := newGHAScanner(ScanOptions{Repo: "r"})
 
 	// Act
 	_, edges, err := s.Scan(context.Background(), "testdata/gha/repo")
@@ -169,7 +169,7 @@ func TestGHAScannerEnvIndirectionUnresolvedKeyNoEdge(t *testing.T) {
 	}
 
 	// The "noenv" step uses ${{ env.UNDEFINED_KEY }} which maps to no secret -> no references edge.
-	noenvID := graph.NodeID(graph.NodeConsumer, "gha:.github/workflows/env.yml#release.noenv")
+	noenvID := graph.NodeID(graph.NodeConsumer, "gha:r/.github/workflows/env.yml#release.noenv")
 	for _, e := range edges {
 		if e.Src == noenvID && e.Type == graph.EdgeReferences {
 			t.Fatalf("noenv step unexpectedly produced a references edge: %+v", e)
@@ -192,7 +192,7 @@ func ghaScanFiles(t *testing.T, workflows map[string]string) ([]graph.Node, []gr
 		}
 	}
 	var warnings []string
-	s := newGHAScanner(ScanOptions{Warn: func(file, reason string) {
+	s := newGHAScanner(ScanOptions{Repo: "r", Warn: func(file, reason string) {
 		warnings = append(warnings, file+": "+reason)
 	}})
 	nodes, edges, err := s.Scan(context.Background(), root)
@@ -204,7 +204,7 @@ func ghaScanFiles(t *testing.T, workflows map[string]string) ([]graph.Node, []gr
 
 // ghaConsumersOf returns the sorted names of the consumers that reference a secret.
 func ghaConsumersOf(nodes []graph.Node, edges []graph.Edge, secret string) []string {
-	secretID := graph.NodeID(graph.NodeSecret, normalize.IdentityName(secret))
+	secretID := graph.NodeID(graph.NodeSecret, "gha:r/"+normalize.IdentityName(secret))
 	var out []string
 	for _, e := range edges {
 		if e.Dst != secretID || e.Type != graph.EdgeReferences {
