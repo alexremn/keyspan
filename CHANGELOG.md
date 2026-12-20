@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ref now start with `id:<id>` so they can be passed back in. `name:` and bare refs
   (`blast-radius token` finds `TOKEN`) ignore case unless an exact match exists.
 
+### Changed
+
+- **Breaking:** the database schema is now version 2. keyspan refuses to open a
+  database written by an earlier version: delete the DB file and scan and ingest
+  again. The database now records which folder or report each row came from, so
+  scanning a folder again removes the rows for files deleted since, and
+  ingesting the same report again replaces its findings. Each scanned folder is
+  stored under its base name; two different folders with one name are refused
+  (exit 2) unless one is given its own with `scan --name`.
+
 ### Fixed
 
 - `scan` now also finds GitHub Actions secrets named in `env` blocks,

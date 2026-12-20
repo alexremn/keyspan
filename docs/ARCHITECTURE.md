@@ -74,8 +74,13 @@ case-insensitive match when there is no exact one):
 
 ## Storage
 
-SQLite via `modernc.org/sqlite` (pure Go, static binary). One current graph,
-upsert by stable id. Pragmas: WAL, `busy_timeout(5000)`, `foreign_keys(on)`,
+SQLite via `modernc.org/sqlite` (pure Go, static binary). One current graph.
+Every node and edge belongs to a source, a scanned folder (`scan:<absolute
+path>`, labelled with its base name or `--name`) or an ingested report
+(`ingest:<tool>:<absolute path>`); a rescan replaces all of that source's rows in
+one transaction. When two sources hold the same id, the source whose key sorts
+first wins on load. `correlates` edges live in their own table and are
+recomputed after every write. Pragmas: WAL, `busy_timeout(5000)`, `foreign_keys(on)`,
 `SetMaxOpenConns(1)`. File mode `0600`. `db_salt` (256-bit) lives in `meta`.
 `PRAGMA user_version` is checked at open; mismatch refuses with a
 hint to delete the DB file (no silent migration).

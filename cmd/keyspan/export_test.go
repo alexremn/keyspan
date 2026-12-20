@@ -55,14 +55,8 @@ func exportSeedDB(t *testing.T, path string) string {
 			MatchedTokens: []string{"AWS_ACCESS_KEY_ID"},
 		},
 	}
-	if err := st.UpsertNode(runID, secret); err != nil {
-		t.Fatalf("UpsertNode secret: %v", err)
-	}
-	if err := st.UpsertNode(runID, consumer); err != nil {
-		t.Fatalf("UpsertNode consumer: %v", err)
-	}
-	if err := st.UpsertEdge(runID, edge); err != nil {
-		t.Fatalf("UpsertEdge: %v", err)
+	if err := st.ReplaceSource(runID, testSource, []graph.Node{secret, consumer}, []graph.Edge{edge}); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
 	}
 	return "name:AWS_ACCESS_KEY_ID"
 }

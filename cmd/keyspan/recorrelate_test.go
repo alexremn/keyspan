@@ -12,6 +12,9 @@ import (
 	"github.com/alexremn/keyspan/internal/store"
 )
 
+// testSource is the source that test seeds write their rows under.
+var testSource = store.Source{Key: "test", Label: "test"}
+
 // seedCorrelatableGraph writes two name-matching Secret nodes to a fresh store
 // WITHOUT any correlates edges, then returns the db path.
 func seedCorrelatableGraph(t *testing.T) string {
@@ -35,10 +38,8 @@ func seedCorrelatableGraph(t *testing.T) string {
 			Attrs: map[string]string{},
 		}
 	}
-	for _, n := range []graph.Node{mk("API_TOKEN"), mk("api-token")} {
-		if err := s.UpsertNode(runID, n); err != nil {
-			t.Fatalf("upsert node: %v", err)
-		}
+	if err := s.ReplaceSource(runID, testSource, []graph.Node{mk("API_TOKEN"), mk("api-token")}, nil); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
 	}
 	return dbPath
 }
@@ -115,11 +116,7 @@ func TestRecorrelateCrossSurfaceOneCluster(t *testing.T) {
 		ID:   graph.NodeID(graph.NodeConsumer, "k8s:prod/Deployment/api#api"),
 		Type: graph.NodeConsumer, Name: "api", Attrs: map[string]string{"surface": "k8s"},
 	}
-	for _, n := range []graph.Node{ghaSecret, k8sSecret, ghaStep, k8sWorkload} {
-		if err := s.UpsertNode(runID, n); err != nil {
-			t.Fatalf("upsert node: %v", err)
-		}
-	}
+	nodes := []graph.Node{ghaSecret, k8sSecret, ghaStep, k8sWorkload}
 	// gha step references its secret; k8s workload mounts its secret.
 	mkEdge := func(src, dst string, et graph.EdgeType) graph.Edge {
 		return graph.Edge{
@@ -128,13 +125,12 @@ func TestRecorrelateCrossSurfaceOneCluster(t *testing.T) {
 			Provenance: graph.Provenance{RuleID: "scan"},
 		}
 	}
-	for _, e := range []graph.Edge{
+	edges := []graph.Edge{
 		mkEdge(ghaStep.ID, ghaSecret.ID, graph.EdgeReferences),
 		mkEdge(k8sWorkload.ID, k8sSecret.ID, graph.EdgeMounts),
-	} {
-		if err := s.UpsertEdge(runID, e); err != nil {
-			t.Fatalf("upsert edge: %v", err)
-		}
+	}
+	if err := s.ReplaceSource(runID, testSource, nodes, edges); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
 	}
 	s.Close()
 

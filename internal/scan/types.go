@@ -24,11 +24,12 @@ type Ingester interface {
 // fingerprints; FingerprintInline hashes inline k8s Secret values (then discards
 // them) so they can correlate with findings — off by default (§5.3). Warn, when
 // set, receives each file a scanner skipped or could not fully read, and why; the reason never carries
-// file content.
+// file content. Repo is the name of the scanned root, unique in the DB.
 type ScanOptions struct {
 	FingerprintInline bool
 	Salt              []byte
 	Warn              func(file, reason string)
+	Repo              string
 }
 
 // warn reports a skipped or partly read file; it is a no-op when Warn is nil.
