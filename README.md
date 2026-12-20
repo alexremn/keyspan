@@ -71,9 +71,25 @@ DATABASE_PASSWORD
   │    owners: prod
 ```
 
-v1.0 ownership surfaces **Kubernetes namespace** owners (e.g. `prod`) reachable
-via `owned_by` edges from consumer nodes. CODEOWNERS team/path ownership
-attribution is a v1.1 roadmap item and is not included in the output above.
+Each consumer reached through a correlation has a `linked by` line per hop, so
+the `[low 0.55]` above reads as "the workflow's `DATABASE_PASSWORD` has the same
+name as the Kubernetes Secret `database-password`". Secrets are scoped by where
+they live (repository, namespace, secret store), so equal names in different
+places are linked at 0.55, never merged. Owners are **Kubernetes namespace**
+owners (e.g. `prod`) reachable via `owned_by` edges from consumer nodes.
+CODEOWNERS is parsed but not yet linked to consumers, so its teams are not shown.
+
+To see every secret and pick one exactly, use `list`; its `id:` refs work
+anywhere a ref does:
+
+```bash
+./keyspan list
+./keyspan blast-radius id:<id from list>
+```
+
+Each scanned folder is stored under its base name (`repo` above); scanning it
+again replaces what it contributed, so deleted files drop out. Give two folders
+with the same base name their own names with `scan --name`.
 
 Committed samples for all formats live in
 [examples/outputs/](examples/outputs/) (`blast-radius.txt`, `.json`, `.html`).
@@ -160,6 +176,11 @@ computed.
 | `report` | | A gitleaks JSON report to ingest first. |
 | `reveal-names` | `false` | Show secret and consumer names. |
 | `include-locations` | `false` | Show the file (and line) of each reference. |
+
+The action scans your checkout under the repository's name
+(`github.repository`), then scans only the YAML files the pull request adds or
+changes to learn which secrets they use, and queries each by `id:` against the
+full graph, so links to files the pull request did not touch still count.
 
 The job needs `contents: read` and `pull-requests: write`. The action updates its
 own earlier comment and posts a new one only when the PR touches a secret. On a

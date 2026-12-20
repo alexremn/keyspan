@@ -35,13 +35,35 @@ recomputes correlation over the current graph.
 ## Domain model
 
 - **Node types:** `Secret`, `Consumer`, `Owner`, `Finding`. A node's id is
-  `hex(SHA-256(type ∥ 0x00 ∥ canonicalKey))[:32]` — deterministic, upsert-stable.
+  `hex(SHA-256(type ∥ 0x00 ∥ canonicalKey))[:32]` — deterministic, so a rescan
+  gives the same ids. The canonical keys are scoped by where the node lives
+  (`<repo>` is the scanned folder's label, below; `<name>` is the
+  identity-grade name, lowercased and trimmed):
+
+  | Node | Canonical key |
+  |------|---------------|
+  | GitHub secret | `gha:<repo>/<name>` |
+  | GitHub consumer | `gha:<repo>/<path>[#<job>[.<step>]]` |
+  | Kubernetes Secret | `k8s:<repo>/<namespace>/<name>` |
+  | Kubernetes workload | `k8s:<repo>/<namespace>/<kind>/<name>#<container>` |
+  | ExternalSecret | `k8s:<repo>/<namespace>/ExternalSecret/<name>` |
+  | Backend key | `store:<repo>/SecretStore/<namespace>/<store>/<key>` or `store:<repo>/<store kind>/<store>/<key>` |
+  | CODEOWNERS path | `path:<repo>/<pattern>` |
+  | Namespace owner | `ns:<namespace>` |
+  | CODEOWNERS owner | `team:<owner>`, `user:<owner>` or `email:<owner>` |
+  | Finding | `<tool>:<location>`: gitleaks `<gitleaks fingerprint>:<column>`, trufflehog `<file>:<line>:<detector>:<report line>` |
+  | Finding's secret | `fp:<fingerprint>[#<name>]`; a redacted value `finding:<tool>:<location>` |
+
+  A manifest without `metadata.namespace` keeps an empty namespace: the real
+  one is decided at apply time, so none is assumed. Equal names in different
+  scopes are different nodes, linked by `name-match` at 0.55.
 - **Identity:** keyspan **does not physically merge** Secret nodes. The logical
   identity is the connected component of Secret nodes joined by `correlates`
   edges at/above the active confidence threshold. Merging would destroy the
   uncertainty of a confidence-scored guess and can't be undone.
 - **Known limit:** GitHub environment secrets are not yet told apart from each
-  other or from a repository secret of the same name.
+  other or from a repository secret of the same name: they share
+  `gha:<repo>/<name>` and are one node.
 - **Fingerprints:** `HMAC-SHA-256(db_salt, value)`, hex, 128-bit. The raw value
   is discarded immediately. Never persisted, never logged. (See SECURITY.md for
   the honest residual-risk statement.)
@@ -57,11 +79,22 @@ recomputes correlation over the current graph.
 | `reference-chain` | ExternalSecret `syncs` → Secret ← workload `injects`/`mounts` | 0.90 | High |
 | `name-match` | names match under name-grade normalization | 0.55 | Low |
 
-`fingerprint-match` and `name-match` link each member of a group to the member
-with the lowest id, so the widest-path search joins every pair at the rule's
-confidence with n-1 edges. `name-match` skips secrets that a finding named after
-its rule (`name_source=rule`); a gitleaks finding whose match assigns the value to
-a name (`DATABASE_PASSWORD=...`) is named after it (`name_source=match`).
+`fingerprint-match` and `name-match` link a group as a star: each member to
+the member with the lowest id (the hub), so the widest-path search joins every
+pair at the rule's confidence with n-1 edges instead of n(n-1)/2. A path between
+two members that are not the hub passes through it, so a consumer can show two
+hops of one rule (`A ~ hub`, `hub ~ B`). The rules run from the highest
+confidence to the lowest and the first to emit an edge id keeps it.
+
+`name-match` skips secrets that a finding named after its rule
+(`name_source=rule`, and every trufflehog finding); a gitleaks finding whose
+match assigns the value to a name (`DATABASE_PASSWORD=...`) is named after it
+(`name_source=match`). The name must be 2-6 words ending in a credential word
+(`password`, `token`, `key`, …) and must not be a generic one (`api_key`).
+**Known limits:** a passphrase that looks like such a name, sitting directly
+before another detected secret, would be stored as a name; and since the start
+of gitleaks' `Match` is taken as a boundary, a digit-free credential tail that
+gitleaks cut at `+`, `/`, `!` or a non-ASCII character could be too.
 
 **Confidence bands (half-open):** High ≥ 0.85 · Medium [0.60, 0.85) · Low < 0.60.
 `--min-confidence` is an inclusive display gate (default 0.50).
@@ -76,26 +109,38 @@ was detected as):
 
 1. Build the identity cluster via **widest-path (maximin)** search over
    `correlates` edges — a max-heap on the bottleneck confidence of the best path;
-   keep nodes whose path bottleneck ≥ `--min-confidence`. Equal paths go to the
-   lower node ID, then the lower edge ID, so the result never depends on load order.
+   keep nodes whose path bottleneck ≥ `--min-confidence`. The heap expands equal
+   bottlenecks in node-ID order, and a node keeps, among the equal ways to reach
+   it seen before it is finalized, the one from the lowest predecessor id, then
+   the lowest edge id, so the result never depends on load order.
 2. Collect consumers by following incoming structural edges (conf 1.0), so a
    consumer's path confidence equals the bottleneck of the `correlates` hops.
 3. Collect owners via outgoing `owned_by` edges.
 4. Attach provenance: a consumer's chain is the `correlates` edges from the
-   start secret in path order, then the structural edge. The human output prints
-   a `linked by <rule> (<confidence>): <a> ~ <b>` line per hop; DOT and HTML draw
-   the hops as dashed lines without arrows. A `fingerprint-match` edge's matched
+   start secret in path order, then the structural edge. In JSON (and the HTML
+   payload) this is `chain`; the structural edge, with the consumer's file
+   locations, is `chain[-1]`, and a direct consumer's chain has only it. The
+   human output prints a `linked by <rule> (<confidence>): <a> ~ <b>` line per
+   hop; DOT and HTML draw the hops as dashed lines without arrows. A `fingerprint-match` edge's matched
    tokens are fingerprints, so no format renders them.
    Sort by path confidence, then surface, then name.
 
 ## Storage
 
 SQLite via `modernc.org/sqlite` (pure Go, static binary). One current graph.
-Every node and edge belongs to a source, a scanned folder (`scan:<absolute
-path>`, labelled with its base name or `--name`) or an ingested report
-(`ingest:<tool>:<absolute path>`). A `scan` or `ingest` replaces all of its
+Every node and edge belongs to a source:
+
+| Source key | Label | Written by |
+|------------|-------|------------|
+| `scan:<absolute path>` | the folder's base name, or `--name` | `scan` |
+| `ingest:<tool>:<absolute report path>` | the source key | `ingest` |
+
+Labels are unique: a second folder with a label already taken is refused
+(exit 2) and nothing is written. A `scan` or `ingest` replaces all of its
 sources' rows and recomputes the `correlates` edges, which live in their own
-table, in one transaction. When two sources hold the same id, the source whose
+table, in one transaction, so the nodes of a deleted file go away on the next
+scan of its folder and a failed command leaves the DB as it was. `recorrelate`
+only recomputes the `correlates` edges. When two sources hold the same id, the source whose
 key sorts first wins on load, but a node without a fingerprint takes one from a
 later source. Pragmas: WAL, `busy_timeout(5000)`, `foreign_keys(on)`,
 `SetMaxOpenConns(1)`. File mode `0600`. `db_salt` (256-bit) lives in `meta`.

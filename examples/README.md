@@ -23,8 +23,13 @@ go build -o keyspan ./cmd/keyspan
 ./keyspan blast-radius name:DATABASE_PASSWORD
 ```
 
-You should see `DATABASE_PASSWORD` linked to a GitHub Actions step, a Kubernetes
-Deployment, and an ExternalSecret, each with a confidence band and owners.
+You should see `DATABASE_PASSWORD` used by a GitHub Actions job and step at
+`high 1.00`, then the gitleaks finding, a Kubernetes Deployment and an
+ExternalSecret at `low 0.55`. Each of those has a `linked by name-match` line:
+the workflow's `DATABASE_PASSWORD` and the finding's are linked to the
+Kubernetes Secret `database-password` by name only. The Kubernetes consumers
+show their namespace owner, `prod`. `./keyspan list` prints every secret with
+the `id:` ref that selects it exactly.
 
 ## Re-record the cast (optional)
 

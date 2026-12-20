@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- The database schema is now version 2. keyspan refuses to open a database
+  written by an earlier version: delete the DB file and scan and ingest again.
+- Every node ID changes, because node keys are now scoped by where the node
+  lives (see Changed).
+- Same-named secrets in different repositories, namespaces or secret stores are
+  no longer merged into one node; they are linked by `name-match` at 0.55.
+- A GitHub secret and a Kubernetes Secret with the same name are no longer one
+  node at 1.00; they are separate nodes linked by `name-match` at 0.55, which
+  the default `--min-confidence` of 0.50 still follows.
+- A consumer's `chain` in `blast-radius --format json` (and the HTML payload) is
+  now the whole path: the `correlates` edges from the queried secret in order,
+  then the structural edge, which moves from `chain[0]` to `chain[-1]`.
+
 ### Added
 
 - `keyspan list` shows every secret with its id and consumer count (`--format
@@ -21,35 +36,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** a consumer's `chain` in `blast-radius --format json` (and the
-  HTML payload) is now the whole path: the `correlates` edges from the queried
-  secret in order, then the structural edge, which moves from `chain[0]` to the
-  last element. A `fingerprint-match` edge's `matched_tokens` is an empty array,
-  as it held fingerprints. The GitHub Action reads locations from `chain[-1]`.
+- A `fingerprint-match` edge's `matched_tokens` in JSON is an empty array, as it
+  held fingerprints. The GitHub Action reads locations from `chain[-1]`.
 - Finding locations stay out of output unless `--include-locations` is set: JSON
   and HTML drop a finding's `file` and `line` attrs, and finding evidence no
   longer names the file and line. The human blast-radius output escapes control
   characters and non-ASCII in names, evidence and locations.
-- **Breaking:** the database schema is now version 2. keyspan refuses to open a
-  database written by an earlier version: delete the DB file and scan and ingest
-  again. The database now records which folder or report each row came from, so
+- The database now records which folder or report each row came from, so
   scanning a folder again removes the rows for files deleted since, and
   ingesting the same report again replaces its findings. Each scanned folder is
   stored under its base name; two different folders with one name are refused
   (exit 2) unless one is given its own with `scan --name`. A `scan` or `ingest`
   that fails leaves the database as it was.
-- **Breaking:** every node ID changes. Secrets are now scoped by where they
-  live: a GitHub secret by its repository, a Kubernetes Secret by its repository
-  and namespace, and a backend key by its repository and secret store.
-  Same-named secrets in different repositories, namespaces or stores are no
-  longer merged into one node; they are linked by `name-match` at 0.55 instead,
-  as are a GitHub and a Kubernetes secret with the same name. A manifest without
-  `metadata.namespace` no longer counts as `default` and gets no namespace owner.
-  Workflow and CODEOWNERS consumers are scoped by repository too. `list --format
-  json` now fills `repo`, `surface` and `namespace`, and `blast-radius` prints a
-  `repo:` line per consumer when the consumers span several repositories. `list`
-  rows and the candidates of an ambiguous ref now show the surface, repository
-  and namespace after the name, quoting any value with a character outside
+- Secrets are scoped by where they live: a GitHub secret by its repository, a
+  Kubernetes Secret by its repository and namespace, and a backend key by its
+  repository and secret store. A manifest without `metadata.namespace` no
+  longer counts as `default` and gets no namespace owner. Workflow and
+  CODEOWNERS consumers are scoped by repository too. `list --format json` now
+  fills `repo`, `surface` and `namespace`, and `blast-radius` prints a `repo:`
+  line per consumer when the consumers span several repositories. `list` rows
+  and the candidates of an ambiguous ref now show the surface, repository and
+  namespace after the name, quoting any value with a character outside
   printable ASCII. The GitHub Action scans under the repository's name
   (`github.repository`). Known limit: GitHub environment secrets are not yet
   told apart from each other or from a repository secret of the same name.
