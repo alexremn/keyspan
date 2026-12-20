@@ -134,6 +134,31 @@ Global flags: `--db PATH` (default `./keyspan.db`, mode `0600`),
 
 Exit codes: `0` ok · `1` runtime error · `2` usage / multi-match · `3` no-match.
 
+## GitHub Action
+
+`alexremn/keyspan/action` comments a blast-radius report on a pull request for
+the secrets used by the YAML files it changes. It builds keyspan from the action's
+own source, scans your checkout, and queries every changed secret against the
+whole graph. Use it on Linux runners. Copy
+[`examples/keyspan-action.yml`](examples/keyspan-action.yml) into
+`.github/workflows/`; it checks out with `fetch-depth: 0` so the diff can be
+computed.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `path` | `.` | Directory to scan. Changed files outside it are ignored. |
+| `db` | `${{ runner.temp }}/keyspan.db` | Graph DB path. |
+| `min-confidence` | `0.50` | Lowest correlation confidence to report. |
+| `report` | | A gitleaks JSON report to ingest first. |
+| `reveal-names` | `false` | Show secret and consumer names. |
+| `include-locations` | `false` | Show the file (and line) of each reference. |
+
+The job needs `contents: read` and `pull-requests: write`. The action updates its
+own earlier comment and posts a new one only when the PR touches a secret. On a
+public repository names and locations stay hidden whatever the inputs say. Pull
+requests from forks get a read-only token, so the comment cannot be posted: the
+step logs a warning and the report is still in the job summary.
+
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — pipeline, domain model, storage.
