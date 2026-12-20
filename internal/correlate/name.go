@@ -4,16 +4,14 @@
 package correlate
 
 import (
-	"sort"
-
 	"github.com/alexremn/keyspan/internal/graph"
 	"github.com/alexremn/keyspan/internal/normalize"
 )
 
-// nameMatch correlates two Secret nodes whose names are equal under name-grade
-// normalization (§6). Confidence is fixed Low (0.55); aggressive matches are
-// still capped at that band. MatchedTokens carries the two raw names (names are
-// references, not credential values).
+// nameMatch correlates Secret nodes whose names are equal under name-grade
+// normalization (§6), each to the one with the lowest ID. Confidence is fixed
+// Low (0.55); aggressive matches are still capped at that band. MatchedTokens
+// carries the two raw names (names are references, not credential values).
 type nameMatch struct {
 	aggressive bool
 }
@@ -24,7 +22,8 @@ func (r nameMatch) Apply(g *graph.Graph) []graph.Edge {
 	// Bucket Secret nodes by their graded name; skip nodes with an empty grade.
 	byGrade := map[string][]graph.Node{}
 	for _, n := range g.Nodes() {
-		if n.Type != graph.NodeSecret {
+		// A finding named after its rule says nothing about which secret it is.
+		if n.Type != graph.NodeSecret || n.Attrs["name_source"] == "rule" {
 			continue
 		}
 		grade := normalize.NameGrade(n.Name, r.aggressive)
@@ -36,15 +35,7 @@ func (r nameMatch) Apply(g *graph.Graph) []graph.Edge {
 
 	var edges []graph.Edge
 	for _, nodes := range byGrade {
-		if len(nodes) < 2 {
-			continue
-		}
-		sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
-		for i := 0; i < len(nodes); i++ {
-			for j := i + 1; j < len(nodes); j++ {
-				edges = append(edges, r.edge(nodes[i], nodes[j]))
-			}
-		}
+		edges = append(edges, linkToLowest(nodes, r.edge)...)
 	}
 	return edges
 }

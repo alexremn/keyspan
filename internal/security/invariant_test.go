@@ -22,6 +22,19 @@ import (
 // any renderer output, any node/edge JSON, or any captured log line.
 const knownSecret = "AKIAIOSFODNN7EXAMPLE"
 
+// pairKeyID and pairSecret are the halves of a credential pair found as
+// "<key id>:<secret>"; neither half may be stored as the finding's name. The
+// second pair's key id ends in KEY, so it looks like a name.
+const (
+	pairKeyID   = "AKIAI44QH8DHBEXAMPLE"
+	pairSecret  = "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"
+	pair2KeyID  = "AKIAEXAMPLEZZZ2Z3KEY"
+	pair2Secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+)
+
+// pairFinding is the gitleaks location id of the credential-pair finding.
+const pairFinding = "gitleaks:0a1b2c3d4e5f60718293a4b5c6d7e8f900112233:config/creds.txt:aws-secret-key:1:0"
+
 func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	// Capture ALL standard-library log output for the duration of the run.
 	var logBuf bytes.Buffer
@@ -107,35 +120,45 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	// Resolve a secret that exists post-scan (the k8s Secret referenced via
 	// secretKeyRef; node names are stored canonically). Its blast radius is
 	// rendered so the invariant covers a real QueryResult, not an empty one.
-	id, _, err := g2.ResolveRef("name:aws-creds")
-	if err != nil {
-		t.Fatalf("ResolveRef: %v", err)
-	}
-	result := g2.BlastRadius(id, 0.0)
-
+	// The credential-pair finding's blast radius is rendered too.
 	renderOutputs := map[string][]byte{}
-	for _, format := range []string{"human", "json", "dot", "html"} {
-		r, err := render.New(format)
+	for _, ref := range []string{"name:aws-creds", "finding:" + graph.NodeID(graph.NodeFinding, pairFinding)} {
+		id, _, err := g2.ResolveRef(ref)
 		if err != nil {
-			t.Fatalf("render.New(%q): %v", format, err)
+			t.Fatalf("ResolveRef(%q): %v", ref, err)
 		}
-		var buf bytes.Buffer
-		if err := r.Render(&buf, result, render.Options{IncludeLocations: true, Color: false}); err != nil {
-			t.Fatalf("render %s: %v", format, err)
+		result := g2.BlastRadius(id, 0.0)
+		for _, format := range []string{"human", "json", "dot", "html"} {
+			r, err := render.New(format)
+			if err != nil {
+				t.Fatalf("render.New(%q): %v", format, err)
+			}
+			var buf bytes.Buffer
+			if err := r.Render(&buf, result, render.Options{IncludeLocations: true, Color: false}); err != nil {
+				t.Fatalf("render %s: %v", format, err)
+			}
+			renderOutputs[ref+" "+format] = buf.Bytes()
 		}
-		renderOutputs[format] = buf.Bytes()
 	}
 
-	needle := []byte(knownSecret)
+	for _, raw := range []string{knownSecret, pairKeyID, pairSecret, pair2KeyID, pair2Secret} {
+		assertAbsent(t, []byte(raw), dbPath, renderOutputs, logBuf.Bytes())
+	}
+	// Assert: the scanned folder's absolute path is absent from every renderer output.
+	for format, out := range renderOutputs {
+		if bytes.Contains(out, []byte(root)) {
+			t.Errorf("scanned folder path leaked into %s renderer output", format)
+		}
+	}
+}
 
-	// Assert: raw secret and the scanned folder's absolute path absent from
-	// every renderer output.
+// assertAbsent fails if needle appears in any renderer output, the DB or WAL
+// file bytes, or the captured logs.
+func assertAbsent(t *testing.T, needle []byte, dbPath string, renderOutputs map[string][]byte, logs []byte) {
+	t.Helper()
 	for format, out := range renderOutputs {
 		if bytes.Contains(out, needle) {
 			t.Errorf("raw secret leaked into %s renderer output", format)
-		}
-		if bytes.Contains(out, []byte(root)) {
-			t.Errorf("scanned folder path leaked into %s renderer output", format)
 		}
 	}
 
@@ -155,7 +178,7 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	}
 
 	// Assert: raw secret absent from captured logs.
-	if bytes.Contains(logBuf.Bytes(), needle) {
-		t.Errorf("raw secret leaked into log output: %s", logBuf.String())
+	if bytes.Contains(logs, needle) {
+		t.Errorf("raw secret leaked into log output: %s", logs)
 	}
 }

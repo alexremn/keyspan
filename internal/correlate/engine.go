@@ -46,3 +46,25 @@ func Correlate(g *graph.Graph, opts Options) []graph.Edge {
 	}
 	return out
 }
+
+// linkToLowest links every member of group to the member with the lowest ID.
+// The widest-path search then joins every pair at the edge confidence, with
+// n-1 edges instead of one per pair.
+func linkToLowest(group []graph.Node, link func(hub, member graph.Node) graph.Edge) []graph.Edge {
+	if len(group) < 2 {
+		return nil
+	}
+	hub := group[0]
+	for _, n := range group[1:] {
+		if n.ID < hub.ID {
+			hub = n
+		}
+	}
+	edges := make([]graph.Edge, 0, len(group)-1)
+	for _, n := range group {
+		if n.ID != hub.ID {
+			edges = append(edges, link(hub, n))
+		}
+	}
+	return edges
+}

@@ -29,6 +29,15 @@
       }
     },
     {
+      "id": "7b3654df8c486c7a28b8cb3c5c1f8a5b",
+      "type": "secret",
+      "name": "DATABASE_PASSWORD",
+      "attrs": {
+        "name_source": "match",
+        "source": "gitleaks"
+      }
+    },
+    {
       "id": "c5ebaabbc43d9fc3a39c6bcf48f91d54",
       "type": "secret",
       "name": "prod/database/password",
@@ -106,6 +115,39 @@
             "matched_tokens": [
               "DATABASE_PASSWORD"
             ]
+          }
+        }
+      ],
+      "owners": []
+    },
+    {
+      "node": {
+        "id": "c82751c914676b005db26fcf00ccd0d6",
+        "type": "finding",
+        "name": "generic-api-key",
+        "attrs": {
+          "file": "config/database.yml",
+          "line": "12",
+          "rule": "generic-api-key",
+          "tool": "gitleaks"
+        }
+      },
+      "confidence": 0.55,
+      "band": "low",
+      "chain": [
+        {
+          "id": "a53c5066272453a4ac36f074a4e12e87",
+          "src": "c82751c914676b005db26fcf00ccd0d6",
+          "dst": "7b3654df8c486c7a28b8cb3c5c1f8a5b",
+          "type": "detected_as",
+          "direction": "directed",
+          "confidence": 1,
+          "provenance": {
+            "rule_id": "detected_as",
+            "evidence": [
+              "gitleaks rule \"generic-api-key\" at config/database.yml:12"
+            ],
+            "matched_tokens": null
           }
         }
       ],
