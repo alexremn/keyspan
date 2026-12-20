@@ -223,3 +223,40 @@ func TestHumanRenderEscapesControlCharsInNames(t *testing.T) {
 		t.Errorf("ESC byte reached the output:\n%q", buf.String())
 	}
 }
+
+func TestHumanRenderEscapesControlCharsInProvenance(t *testing.T) {
+	// Arrange: rule id, evidence and location file carrying ESC bytes.
+	res := humanFixtureResult()
+	p := &res.Consumers[0].Chain[0].Provenance
+	p.RuleID = "rule\x1b[2J"
+	p.Evidence = []string{"secrets.X referenced in a\x1b[31m.yml"}
+	p.Locations = []graph.Location{{File: "dir\x1b]0;x/ci.yml", Line: 3}}
+	var buf bytes.Buffer
+
+	// Act
+	if err := (&humanRenderer{}).Render(&buf, res, Options{IncludeLocations: true}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+
+	// Assert
+	if strings.ContainsRune(buf.String(), 0x1b) {
+		t.Errorf("ESC byte reached the output:\n%q", buf.String())
+	}
+}
+
+func TestHumanRenderKeepsPlainSpacesInNames(t *testing.T) {
+	// Arrange
+	res := humanFixtureResult()
+	res.Consumers[0].Node.Name = "prod/Deployment/api [api]"
+	var buf bytes.Buffer
+
+	// Act
+	if err := (&humanRenderer{}).Render(&buf, res, Options{}); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+
+	// Assert
+	if !strings.Contains(buf.String(), "├─ prod/Deployment/api [api]  [") {
+		t.Errorf("name with spaces was altered:\n%s", buf.String())
+	}
+}

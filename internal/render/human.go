@@ -25,7 +25,7 @@ type humanRenderer struct{}
 // its confidence band, its repo when the consumers span several, and a one-line
 // provenance. Locations are omitted unless opts.IncludeLocations (redaction-safe default).
 func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error {
-	if _, err := fmt.Fprintf(w, "%s\n", h.color(opts, ansiBold, DisplayText(r.Start.Name))); err != nil {
+	if _, err := fmt.Fprintf(w, "%s\n", h.color(opts, ansiBold, escapeText(r.Start.Name))); err != nil {
 		return err
 	}
 	if len(r.Cluster) > 1 {
@@ -48,11 +48,11 @@ func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) e
 
 func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Options, showRepo bool) error {
 	band := h.color(opts, h.bandColor(c.Band), string(c.Band))
-	if _, err := fmt.Fprintf(w, "  ├─ %s  [%s %.2f]\n", DisplayText(c.Node.Name), band, c.Confidence); err != nil {
+	if _, err := fmt.Fprintf(w, "  ├─ %s  [%s %.2f]\n", escapeText(c.Node.Name), band, c.Confidence); err != nil {
 		return err
 	}
 	if repo := c.Node.Attrs["repo"]; showRepo && repo != "" {
-		if _, err := fmt.Fprintf(w, "  │    repo: %s\n", DisplayText(repo)); err != nil {
+		if _, err := fmt.Fprintf(w, "  │    repo: %s\n", escapeText(repo)); err != nil {
 			return err
 		}
 	}
@@ -65,7 +65,7 @@ func (h *humanRenderer) writeConsumer(w io.Writer, c graph.ConsumerHit, opts Opt
 	if len(c.Owners) > 0 {
 		names := make([]string, 0, len(c.Owners))
 		for _, o := range c.Owners {
-			names = append(names, DisplayText(o.Name))
+			names = append(names, escapeText(o.Name))
 		}
 		if _, err := fmt.Fprintf(w, "  │    owners: %s\n", strings.Join(names, ", ")); err != nil {
 			return err
@@ -88,13 +88,13 @@ func spansRepos(consumers []graph.ConsumerHit) bool {
 // provenanceLine is the one-line "why": ruleID, joined evidence, and (only when
 // IncludeLocations) the File:Line locations.
 func (h *humanRenderer) provenanceLine(e graph.Edge, opts Options) string {
-	parts := []string{string(e.Type), e.Provenance.RuleID}
+	parts := []string{escapeText(string(e.Type)), escapeText(e.Provenance.RuleID)}
 	if len(e.Provenance.Evidence) > 0 {
-		parts = append(parts, strings.Join(e.Provenance.Evidence, "; "))
+		parts = append(parts, escapeText(strings.Join(e.Provenance.Evidence, "; ")))
 	}
 	if opts.IncludeLocations {
 		for _, loc := range e.Provenance.Locations {
-			parts = append(parts, fmt.Sprintf("%s:%d", loc.File, loc.Line))
+			parts = append(parts, fmt.Sprintf("%s:%d", escapeText(loc.File), loc.Line))
 		}
 	}
 	return strings.Join(parts, " — ")

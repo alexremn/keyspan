@@ -59,7 +59,7 @@ DATABASE_PASSWORD
   │    references — gha-reference — secrets.DATABASE_PASSWORD referenced in .github/workflows/ci.yml
   ├─ generic-api-key  [low 0.55]
   │    detected_as — detected_as — gitleaks rule "generic-api-key"
-  ├─ "prod/Deployment/api [api]"  [low 0.55]
+  ├─ prod/Deployment/api [api]  [low 0.55]
   │    mounts — mounts — volume.secret
   │    owners: prod
   ├─ prod/ExternalSecret/db-credentials  [low 0.55]

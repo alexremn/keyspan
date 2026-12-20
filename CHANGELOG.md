@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Finding locations stay out of output unless `--include-locations` is set: JSON
   and HTML drop a finding's `file` and `line` attrs, and finding evidence no
-  longer names the file and line. The human output quotes secret, consumer and
-  owner names that hold spaces or non-printable characters, as `list` does.
+  longer names the file and line. The human blast-radius output escapes control
+  characters and non-ASCII in names, evidence and locations.
 - **Breaking:** the database schema is now version 2. keyspan refuses to open a
   database written by an earlier version: delete the DB file and scan and ingest
   again. The database now records which folder or report each row came from, so
