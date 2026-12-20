@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -26,6 +27,9 @@ type scopeConsumer struct {
 		Attrs map[string]string `json:"attrs"`
 	} `json:"node"`
 	Confidence float64 `json:"confidence"`
+	Owners     []struct {
+		Name string `json:"name"`
+	} `json:"owners"`
 }
 
 // scopeRepo writes files (path relative to the repo -> content) into a new
@@ -288,5 +292,93 @@ func TestGitHubAndKubernetesSecretsLinkOnlyByName(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBackendKeyDoesNotReachWorkloadInAnotherNamespaceByChain(t *testing.T) {
+	// Arrange: the ExternalSecret materialises db-password in staging; the
+	// workload reads the db-password of prod.
+	db := scopeDB(t, scopeRepo(t, "shop", map[string]string{
+		"k8s/deploy.yaml": deploymentIn("prod", "db-password"),
+		"k8s/es.yaml":     externalSecret("db", "staging", "ClusterSecretStore", "aws"),
+	}))
+	backend := scopeSecretID(t, db, "prod/db", func(scopeItem) bool { return true })
+
+	// Act
+	consumers := scopeConsumers(t, db, backend, "0.50")
+
+	// Assert: reached through name-match at most, never through the 0.90 chain.
+	for _, c := range consumers {
+		if c.Node.Name == "prod/Deployment/api [api]" && c.Confidence > 0.55 {
+			t.Errorf("prod workload confidence = %v, want at most 0.55", c.Confidence)
+		}
+	}
+}
+
+func TestManifestWithoutNamespaceHasNoNamespaceOwner(t *testing.T) {
+	// Arrange
+	db := scopeDB(t, scopeRepo(t, "shop", map[string]string{"deploy.yaml": deploymentIn("", "creds")}))
+	creds := scopeSecretID(t, db, "creds", func(scopeItem) bool { return true })
+
+	// Act
+	consumers := scopeConsumers(t, db, creds, "0.50")
+
+	// Assert
+	if len(consumers) != 1 || consumers[0].Node.Name != "Deployment/api [api]" || len(consumers[0].Owners) != 0 {
+		t.Errorf("consumers = %+v, want Deployment/api [api] with no owner", consumers)
+	}
+}
+
+func TestSecretsInTwoNamespacesPrintDistinctLines(t *testing.T) {
+	// Arrange
+	db := scopeDB(t, scopeRepo(t, "shop", map[string]string{
+		"k8s/prod.yaml":    deploymentIn("prod", "db-password"),
+		"k8s/staging.yaml": deploymentIn("staging", "db-password"),
+	}))
+	prod := scopeSecretID(t, db, "db-password", func(it scopeItem) bool { return it.Namespace == "prod" })
+	staging := scopeSecretID(t, db, "db-password", func(it scopeItem) bool { return it.Namespace == "staging" })
+	resetFlags(t)
+
+	// Act
+	refOut, refErr := runCLI("--db", db, "blast-radius", "name:db-password")
+	listOut, listErr := runCLI("--db", db, "--format", "human", "list")
+
+	// Assert
+	if exitCodeFor(refErr) != exitUsage || listErr != nil {
+		t.Fatalf("blast-radius err = %v (want exit 2), list err = %v", refErr, listErr)
+	}
+	for _, want := range []string{
+		"  id:" + prod + "  (secret) db-password  k8s shop/prod\n",
+		"  id:" + staging + "  (secret) db-password  k8s shop/staging\n",
+	} {
+		if !strings.Contains(refOut, want) {
+			t.Errorf("candidates miss %q:\n%s", want, refOut)
+		}
+	}
+	want := "id:" + prod + "  db-password  k8s shop/prod  1 consumer(s)\n" +
+		"id:" + staging + "  db-password  k8s shop/staging  1 consumer(s)\n"
+	if prod > staging {
+		want = "id:" + staging + "  db-password  k8s shop/staging  1 consumer(s)\n" +
+			"id:" + prod + "  db-password  k8s shop/prod  1 consumer(s)\n"
+	}
+	if listOut != want {
+		t.Errorf("list =\n%s\nwant:\n%s", listOut, want)
+	}
+}
+
+func TestListQuotesNamesWithControlCharacters(t *testing.T) {
+	// Arrange: YAML's \e is ESC, which could drive the terminal.
+	db := scopeDB(t, scopeRepo(t, "shop", map[string]string{
+		"deploy.yaml": deploymentIn(`"pr\e[2Jod"`, `"db\e[2Jpw"`),
+	}))
+	resetFlags(t)
+
+	// Act
+	out, err := runCLI("--db", db, "--format", "human", "list")
+
+	// Assert
+	want := `  "db\x1b[2Jpw"  k8s shop/"pr\x1b[2Jod"  1 consumer(s)` + "\n"
+	if err != nil || strings.ContainsRune(out, 0x1b) || !strings.HasSuffix(out, want) {
+		t.Errorf("list = %q, err = %v; want a row ending %q", out, err, want)
 	}
 }

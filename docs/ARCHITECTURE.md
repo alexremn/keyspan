@@ -40,6 +40,8 @@ recomputes correlation over the current graph.
   identity is the connected component of Secret nodes joined by `correlates`
   edges at/above the active confidence threshold. Merging would destroy the
   uncertainty of a confidence-scored guess and can't be undone.
+- **Known limit:** GitHub environment secrets are not yet told apart from each
+  other or from a repository secret of the same name.
 - **Fingerprints:** `HMAC-SHA-256(db_salt, value)`, hex, 128-bit. The raw value
   is discarded immediately. Never persisted, never logged. (See SECURITY.md for
   the honest residual-risk statement.)
