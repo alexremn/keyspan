@@ -2,8 +2,7 @@
 
 ## Supported Versions
 
-keyspan is pre-1.0. Until the first stable release, only the latest tagged
-release receives security fixes.
+Only the latest tagged release receives security fixes.
 
 | Version | Supported |
 |---------|-----------|

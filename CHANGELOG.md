@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The error for a database with a different schema version now says to delete the
+  DB file. It suggested a `--rebuild` flag that does not exist.
+
 ## [1.0.7] - 2026-12-07
 
 ### Changed

@@ -75,8 +75,8 @@ Given a starting Secret (resolved from a `name:`/`fp:`/`finding:` ref):
 SQLite via `modernc.org/sqlite` (pure Go, static binary). One current graph,
 upsert by stable id. Pragmas: WAL, `busy_timeout(5000)`, `foreign_keys(on)`,
 `SetMaxOpenConns(1)`. File mode `0600`. `db_salt` (256-bit) lives in `meta`.
-`PRAGMA user_version` is checked at open; mismatch refuses with a `--rebuild`
-hint (no silent migration).
+`PRAGMA user_version` is checked at open; mismatch refuses with a
+hint to delete the DB file (no silent migration).
 
 ## Layout
 

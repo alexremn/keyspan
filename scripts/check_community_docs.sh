@@ -21,7 +21,7 @@ need_file CHANGELOG.md
 
 need_text SECURITY.md "Supported Versions"
 need_text SECURITY.md "Reporting a Vulnerability"
-need_text SECURITY.md "business days"
+need_text SECURITY.md "within a week"
 need_text SECURITY.md "Sensitive Artifacts"
 need_text SECURITY.md "fingerprints, not raw values"
 need_text SECURITY.md "low-entropy"

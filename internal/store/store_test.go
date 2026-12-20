@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/alexremn/keyspan/internal/graph"
@@ -312,16 +313,7 @@ func TestStoreUserVersionMismatchErrors(t *testing.T) {
 
 	if _, err := Open(path); err == nil {
 		t.Fatal("expected user_version mismatch error")
-	} else if got := err.Error(); !containsRebuildHint(got) {
-		t.Errorf("error %q should mention --rebuild", got)
+	} else if got := err.Error(); !strings.Contains(got, "delete the DB file") {
+		t.Errorf("error %q should say to delete the DB file", got)
 	}
-}
-
-func containsRebuildHint(msg string) bool {
-	for i := 0; i+9 <= len(msg); i++ {
-		if msg[i:i+9] == "--rebuild" {
-			return true
-		}
-	}
-	return false
 }

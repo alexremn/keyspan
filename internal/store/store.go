@@ -92,7 +92,7 @@ func ensureFile(path string) error {
 }
 
 // initSchema checks PRAGMA user_version: 0 -> create schema + set 1; 1 -> ok;
-// anything else -> refuse with a --rebuild hint.
+// anything else -> refuse with a hint to delete the DB file.
 func initSchema(db *sql.DB) error {
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -110,7 +110,7 @@ func initSchema(db *sql.DB) error {
 	case schemaVersion:
 		return nil
 	default:
-		return fmt.Errorf("db schema version %d != expected %d; recreate with --rebuild", version, schemaVersion)
+		return fmt.Errorf("db schema version %d != expected %d; delete the DB file, then scan and ingest again", version, schemaVersion)
 	}
 }
 
