@@ -15,3 +15,21 @@ func DisplayText(s string) string {
 	}
 	return s
 }
+
+// escapeText returns s as written when it holds only printable ASCII
+// (spaces included), else with control characters, DEL, non-ASCII and invalid
+// UTF-8 escaped, so scanned text cannot drive the terminal.
+func escapeText(s string) string {
+	plain := true
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > '~' {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return s
+	}
+	q := strconv.QuoteToASCII(s)
+	return q[1 : len(q)-1]
+}
