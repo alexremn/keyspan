@@ -122,7 +122,7 @@ keyspan ingest gitleaks <report.json>
 keyspan ingest trufflehog <report.json>
 keyspan recorrelate                    recompute correlation over the current graph
 keyspan list [--format human|json]     list every secret with its id and consumer count
-keyspan blast-radius <ref>             the headline query (name:<n> | fp:<h> | finding:<id> | id:<id>)
+keyspan blast-radius <ref>             the headline query (name:<n> | fp:<h> | finding:<id> | id:<id>; name: and bare refs ignore case unless an exact match exists)
 keyspan export --format dot|html|json [--out FILE]
 keyspan version
 ```
