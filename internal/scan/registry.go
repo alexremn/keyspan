@@ -7,7 +7,7 @@ package scan
 // scanner appended here, zero core changes elsewhere.
 func Scanners(opts ScanOptions) []Scanner {
 	return []Scanner{
-		newGHAScanner(),
+		newGHAScanner(opts),
 		newK8sScanner(opts),
 	}
 }

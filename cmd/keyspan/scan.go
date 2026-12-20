@@ -46,9 +46,22 @@ func runScan(cmd *cobra.Command, roots []string) error {
 		return fmt.Errorf("begin run: %w", err)
 	}
 
+	var warnings int
 	opts := scan.ScanOptions{Salt: s.Salt(), FingerprintInline: flagFingerprintInline}
-	for _, scanner := range scan.Scanners(opts) {
-		for _, root := range roots {
+	for _, root := range roots {
+		// A workflow file is visited by both the GHA and the k8s scanner; report
+		// each (file, reason) pair once per root.
+		reported := map[[2]string]bool{}
+		opts.Warn = func(file, reason string) {
+			key := [2]string{file, reason}
+			if reported[key] {
+				return
+			}
+			reported[key] = true
+			warnings++
+			fmt.Fprintf(cmd.ErrOrStderr(), "keyspan: warning: %s: %s\n", file, reason)
+		}
+		for _, scanner := range scan.Scanners(opts) {
 			nodes, edges, err := scanner.Scan(cmd.Context(), root)
 			if err != nil {
 				return fmt.Errorf("%s scan %q: %w", scanner.Name(), root, err)
@@ -75,6 +88,10 @@ func runScan(cmd *cobra.Command, roots []string) error {
 		return fmt.Errorf("replace correlations: %w", err)
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "scanned %d root(s); %d correlates edges\n", len(roots), len(corr))
+	summary := fmt.Sprintf("scanned %d root(s); %d correlates edges", len(roots), len(corr))
+	if warnings > 0 {
+		summary += fmt.Sprintf("; %d warning(s)", warnings)
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), summary)
 	return nil
 }

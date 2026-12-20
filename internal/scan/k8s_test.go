@@ -347,3 +347,48 @@ data:
 		t.Errorf("expected at least 1 owner node from doc 1 namespace, got 0")
 	}
 }
+
+func TestK8sScannerSkipsUnreadableFiles(t *testing.T) {
+	// Arrange
+	dir := t.TempDir()
+	pod := func(secret string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p-" + secret + "\nspec:\n  containers:\n    - name: app\n      envFrom:\n        - secretRef:\n            name: " + secret + "\n"
+	}
+	writeK8sFile(t, dir, "good.yaml", pod("good"))
+	for _, d := range []string{"chart/templates", "node_modules", ".git"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	writeK8sFile(t, dir, "chart/templates/s.yaml", "name: {{ .Values.name }}\n")
+	writeK8sFile(t, dir, "playbook.yml", "- hosts: all\n  tasks: []\n")
+	writeK8sFile(t, dir, "partial.yaml", pod("kept")+"---\na: [\n")
+	writeK8sFile(t, dir, "node_modules/x.yaml", "a: [\n")
+	writeK8sFile(t, dir, ".git/x.yaml", "a: [\n")
+
+	var warnings []string
+	s := newK8sScanner(ScanOptions{Warn: func(file, reason string) {
+		warnings = append(warnings, file+": "+reason)
+	}})
+
+	// Act
+	nodes, _, err := s.Scan(context.Background(), dir)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Scan error: %v", err)
+	}
+	names := map[string]bool{}
+	for _, n := range nodes {
+		if n.Type == graph.NodeSecret {
+			names[n.Name] = true
+		}
+	}
+	if !names["good"] || !names["kept"] {
+		t.Fatalf("secrets = %v, want good and kept", names)
+	}
+	want := []string{"chart/templates/s.yaml: not valid YAML", "partial.yaml: not valid YAML"}
+	if strings.Join(warnings, "|") != strings.Join(want, "|") {
+		t.Fatalf("warnings = %v, want %v", warnings, want)
+	}
+}

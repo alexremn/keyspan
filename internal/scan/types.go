@@ -22,8 +22,18 @@ type Ingester interface {
 
 // ScanOptions configures a scan run. Salt is the per-DB HMAC salt used for
 // fingerprints; FingerprintInline hashes inline k8s Secret values (then discards
-// them) so they can correlate with findings — off by default (§5.3).
+// them) so they can correlate with findings — off by default (§5.3). Warn, when
+// set, receives each file a scanner skipped and why; the reason never carries
+// file content.
 type ScanOptions struct {
 	FingerprintInline bool
 	Salt              []byte
+	Warn              func(file, reason string)
+}
+
+// warn reports a skipped file; it is a no-op when Warn is nil.
+func (o ScanOptions) warn(file, reason string) {
+	if o.Warn != nil {
+		o.Warn(file, reason)
+	}
 }

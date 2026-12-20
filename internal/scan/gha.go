@@ -31,9 +31,11 @@ var secretsExprRe = regexp.MustCompile(`\$\{\{\s*secrets\.([A-Za-z_][A-Za-z0-9_-
 // envExprRe matches a single `${{ env.NAME }}` expression and captures NAME.
 var envExprRe = regexp.MustCompile(`\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
 
-type ghaScanner struct{}
+type ghaScanner struct {
+	opts ScanOptions
+}
 
-func newGHAScanner() *ghaScanner { return &ghaScanner{} }
+func newGHAScanner(opts ScanOptions) *ghaScanner { return &ghaScanner{opts: opts} }
 
 func (s *ghaScanner) Name() string { return ghaSurface }
 
@@ -95,7 +97,7 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 		}
 		fullPath := filepath.Join(wfDir, entry.Name())
 		relpath := filepath.ToSlash(filepath.Join(ghaWorkflowsRelpath, entry.Name()))
-		if err := scanWorkflowFile(fullPath, relpath, addNode, addEdge); err != nil {
+		if err := s.scanWorkflowFile(fullPath, relpath, addNode, addEdge); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -120,7 +122,7 @@ func isYAMLFile(name string) bool {
 	return strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml")
 }
 
-func scanWorkflowFile(
+func (s *ghaScanner) scanWorkflowFile(
 	fullPath, relpath string,
 	addNode func(graph.Node),
 	addEdge func(graph.Edge),
@@ -131,7 +133,7 @@ func scanWorkflowFile(
 	}
 	var wf workflow
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
-		logSkip(relpath, 0, "yaml-parse")
+		s.opts.warn(relpath, "not valid YAML")
 		return nil
 	}
 
@@ -300,13 +302,4 @@ func sortedSet(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// logSkip records a skipped/out-of-scope record by location only — never the raw content.
-func logSkip(file string, line int, reason string) {
-	if line > 0 {
-		fmt.Fprintf(os.Stderr, "keyspan: skip %s:%d (%s)\n", file, line, reason)
-		return
-	}
-	fmt.Fprintf(os.Stderr, "keyspan: skip %s (%s)\n", file, reason)
 }

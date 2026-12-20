@@ -48,26 +48,34 @@ func (s *k8sScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 	var edges []graph.Edge
 
 	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			rel = path
+		}
+		rel = filepath.ToSlash(rel)
 		if err != nil {
-			return err
+			if path == root {
+				return err
+			}
+			s.opts.warn(rel, "cannot be read")
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if d.IsDir() {
+			if path != root && (d.Name() == ".git" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !isYAMLPath(path) {
 			return nil
 		}
-		rel, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			rel = path
-		}
-		fileNodes, fileEdges, scanErr := s.scanFile(path, rel)
-		if scanErr != nil {
-			return fmt.Errorf("scan %s: %w", rel, scanErr)
-		}
+		fileNodes, fileEdges := s.scanFile(path, rel)
 		nodes = append(nodes, fileNodes...)
 		edges = append(edges, fileEdges...)
 		return nil
@@ -87,11 +95,13 @@ func isYAMLPath(path string) bool {
 
 // scanFile streaming-decodes every YAML document in a single file. yaml.v3's
 // Decoder.Decode loop is mandatory: a single Unmarshal silently drops every
-// document after the first `---`.
-func (s *k8sScanner) scanFile(path, rel string) ([]graph.Node, []graph.Edge, error) {
+// document after the first `---`. A file that cannot be opened or parsed is
+// reported through opts.Warn; what was read before the error is still returned.
+func (s *k8sScanner) scanFile(path, rel string) ([]graph.Node, []graph.Edge) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, err
+		s.opts.warn(rel, "cannot be read")
+		return nil, nil
 	}
 	defer f.Close()
 
@@ -99,22 +109,24 @@ func (s *k8sScanner) scanFile(path, rel string) ([]graph.Node, []graph.Edge, err
 	var edges []graph.Edge
 	dec := yaml.NewDecoder(f)
 	for {
-		var doc map[string]any
-		decErr := dec.Decode(&doc)
+		var raw any
+		decErr := dec.Decode(&raw)
 		if errors.Is(decErr, io.EOF) {
 			break
 		}
 		if decErr != nil {
-			return nil, nil, fmt.Errorf("decode document: %w", decErr)
+			s.opts.warn(rel, "not valid YAML")
+			break
 		}
-		if doc == nil {
+		doc, ok := raw.(map[string]any)
+		if !ok {
 			continue
 		}
 		dn, de := s.dispatch(doc, rel)
 		nodes = append(nodes, dn...)
 		edges = append(edges, de...)
 	}
-	return nodes, edges, nil
+	return nodes, edges
 }
 
 // dispatch routes a single decoded manifest by its kind.
