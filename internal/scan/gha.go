@@ -67,14 +67,7 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		if entry.IsDir() || !isYAMLFile(entry.Name()) {
-			continue
-		}
-		fullPath := filepath.Join(wfDir, entry.Name())
-		relpath := filepath.ToSlash(filepath.Join(ghaWorkflowsRelpath, entry.Name()))
-		if err := s.scanWorkflowFile(fullPath, relpath, addNode, addEdge); err != nil {
-			return nil, nil, err
-		}
+		s.scanWorkflowFile(wfDir, entry, addNode, addEdge)
 	}
 
 	// Fold CODEOWNERS ownership into the same gha surface result.
@@ -97,19 +90,32 @@ func isYAMLFile(name string) bool {
 	return strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml")
 }
 
+// scanWorkflowFile scans one entry of the workflows directory. Entries that are
+// not YAML are ignored; a symlink, other non-regular file or unreadable file is
+// skipped with a warning.
 func (s *ghaScanner) scanWorkflowFile(
-	fullPath, relpath string,
+	wfDir string,
+	entry os.DirEntry,
 	addNode func(graph.Node),
 	addEdge func(graph.Edge),
-) error {
-	raw, err := os.ReadFile(fullPath)
+) {
+	if entry.IsDir() || !isYAMLFile(entry.Name()) {
+		return
+	}
+	relpath := filepath.ToSlash(filepath.Join(ghaWorkflowsRelpath, entry.Name()))
+	if !entry.Type().IsRegular() {
+		s.opts.warn(relpath, "not a regular file")
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(wfDir, entry.Name()))
 	if err != nil {
-		return fmt.Errorf("gha: read %s: %w", relpath, err)
+		s.opts.warn(relpath, "cannot be read")
+		return
 	}
 	wf, err := decodeWorkflow(raw)
 	if err != nil {
 		s.opts.warn(relpath, "not valid YAML")
-		return nil
+		return
 	}
 	if usesAllSecrets(wf) {
 		s.opts.warn(relpath, "uses the whole secrets context")
@@ -127,7 +133,6 @@ func (s *ghaScanner) scanWorkflowFile(
 	for _, jobName := range sortedKeys(jobs) {
 		s.scanJob(relpath, jobName, asMap(jobs[jobName]), wfEnv, addNode, addEdge)
 	}
-	return nil
 }
 
 func (s *ghaScanner) scanJob(

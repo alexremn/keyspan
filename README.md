@@ -139,7 +139,9 @@ Exit codes: `0` ok · `1` runtime error · `2` usage / multi-match · `3` no-mat
 `alexremn/keyspan/action` comments a blast-radius report on a pull request for
 the secrets used by the YAML files it changes. It builds keyspan from the action's
 own source, scans your checkout, and queries every changed secret against the
-whole graph. Use it on Linux runners. Copy
+whole graph. The supported trigger is `pull_request`. Use it on Linux runners with
+Go installed: GitHub-hosted Ubuntu runners include it; elsewhere add
+`actions/setup-go` before it. Copy
 [`examples/keyspan-action.yml`](examples/keyspan-action.yml) into
 `.github/workflows/`; it checks out with `fetch-depth: 0` so the diff can be
 computed.

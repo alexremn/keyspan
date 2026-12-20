@@ -75,6 +75,10 @@ func (s *k8sScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 		if !isYAMLPath(path) {
 			return nil
 		}
+		if !d.Type().IsRegular() {
+			s.opts.warn(rel, "not a regular file")
+			return nil
+		}
 		fileNodes, fileEdges := s.scanFile(path, rel)
 		nodes = append(nodes, fileNodes...)
 		edges = append(edges, fileEdges...)

@@ -75,7 +75,9 @@ func runScan(cmd *cobra.Command, roots []string) error {
 
 // scanRoot runs every scanner over one root, upserts what they emit under runID,
 // and returns the number of distinct warnings. A workflow file is visited by both
-// the GHA and the k8s scanner, so each (file, reason) pair is reported once.
+// the GHA and the k8s scanner, so each (file, reason) pair is reported once. The
+// file name is quoted, so a newline or CR in it cannot start a new line in a CI
+// log, such as a GitHub workflow command.
 func scanRoot(cmd *cobra.Command, s *store.Store, runID int64, root string, opts scan.ScanOptions) (int, error) {
 	var warnings int
 	reported := map[[2]string]bool{}
@@ -86,7 +88,7 @@ func scanRoot(cmd *cobra.Command, s *store.Store, runID int64, root string, opts
 		}
 		reported[key] = true
 		warnings++
-		fmt.Fprintf(cmd.ErrOrStderr(), "keyspan: warning: %s: %s\n", file, reason)
+		fmt.Fprintf(cmd.ErrOrStderr(), "keyspan: warning: %q: %s\n", file, reason)
 	}
 	for _, scanner := range scan.Scanners(opts) {
 		nodes, edges, err := scanner.Scan(cmd.Context(), root)
