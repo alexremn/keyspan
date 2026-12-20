@@ -5,10 +5,14 @@ DATABASE_PASSWORD
   ├─ gha:.github/workflows/ci.yml#build.migrate  [high 1.00]
   │    references — gha-reference — secrets.DATABASE_PASSWORD referenced in .github/workflows/ci.yml
   ├─ generic-api-key  [low 0.55]
+  │    linked by name-match (0.55): DATABASE_PASSWORD ~ database-password
+  │    linked by name-match (0.55): database-password ~ DATABASE_PASSWORD
   │    detected_as — detected_as — gitleaks rule "generic-api-key"
   ├─ prod/Deployment/api [api]  [low 0.55]
+  │    linked by name-match (0.55): DATABASE_PASSWORD ~ database-password
   │    mounts — mounts — volume.secret
   │    owners: prod
   ├─ prod/ExternalSecret/db-credentials  [low 0.55]
+  │    linked by name-match (0.55): DATABASE_PASSWORD ~ database-password
   │    syncs — syncs — spec.target.name
   │    owners: prod

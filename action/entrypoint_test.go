@@ -299,3 +299,48 @@ func TestEntrypointCommentOmitsTheReportLineWithoutAHeadSHA(t *testing.T) {
 		t.Errorf("comment has a Report for line without a head SHA:\n%s", res.summary)
 	}
 }
+
+func TestEntrypointShowsTheLocationOfALinkedConsumer(t *testing.T) {
+	// Arrange: the base deploys a workload mounting database-password; the PR
+	// adds a workflow using DATABASE_PASSWORD, which name-match links to it.
+	pr := newPR(t, func(dir string) {
+		writeFile(t, dir, "k8s/deploy.yaml", `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: prod
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: api
+      volumes:
+        - name: db
+          secret:
+            secretName: database-password
+`)
+	}, func(dir string) {
+		writeFile(t, dir, ".github/workflows/ci.yml", `on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./migrate.sh
+        env:
+          PW: ${{ secrets.DATABASE_PASSWORD }}
+`)
+	})
+
+	// Act
+	res := runEntrypoint(t, pr, map[string]string{
+		"KEYSPAN_REVEAL_NAMES":      "true",
+		"KEYSPAN_INCLUDE_LOCATIONS": "true",
+	})
+
+	// Assert: the workload's row shows where it uses the secret.
+	mustSucceed(t, res)
+	if !strings.Contains(res.summary, "| `k8s/deploy.yaml` |") {
+		t.Errorf("linked consumer's location missing:\n%s", res.summary)
+	}
+}
