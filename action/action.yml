@@ -53,13 +53,14 @@ runs:
       env:
         KEYSPAN_BIN: ${{ runner.temp }}/keyspan-bin/keyspan
         KEYSPAN_DB: ${{ inputs.db }}
+        KEYSPAN_SCAN_LOG: ${{ runner.temp }}/keyspan-scan.log
         KEYSPAN_PATH: ${{ inputs.path }}
         KEYSPAN_NAME: ${{ github.repository }}
         KEYSPAN_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
         KEYSPAN_REPORT: ${{ inputs.report }}
       run: |
         set -euo pipefail
-        "$KEYSPAN_BIN" --db "$KEYSPAN_DB" scan --name "$KEYSPAN_NAME" "$KEYSPAN_PATH"
+        "$KEYSPAN_BIN" --db "$KEYSPAN_DB" scan --name "$KEYSPAN_NAME" "$KEYSPAN_PATH" 2>&1 | tee "$KEYSPAN_SCAN_LOG"
         if [ -n "$KEYSPAN_REPORT" ]; then
           "$KEYSPAN_BIN" --db "$KEYSPAN_DB" ingest gitleaks "$KEYSPAN_REPORT"
         fi
@@ -69,6 +70,7 @@ runs:
       env:
         KEYSPAN_BIN: ${{ runner.temp }}/keyspan-bin/keyspan
         KEYSPAN_DB: ${{ inputs.db }}
+        KEYSPAN_SCAN_LOG: ${{ runner.temp }}/keyspan-scan.log
         KEYSPAN_PATH: ${{ inputs.path }}
         KEYSPAN_NAME: ${{ github.repository }}
         KEYSPAN_MIN_CONFIDENCE: ${{ inputs.min-confidence }}

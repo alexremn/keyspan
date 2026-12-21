@@ -9,6 +9,7 @@
 #
 # Env (set by action.yml):
 #   KEYSPAN_BIN, KEYSPAN_DB, KEYSPAN_PATH, KEYSPAN_MIN_CONFIDENCE
+#   KEYSPAN_SCAN_LOG (the output of the scan that filled KEYSPAN_DB)
 #   KEYSPAN_NAME (the name KEYSPAN_DB's scan stored the repo under; node IDs
 #   include it, so the scan of the changed files must use it too)
 #   KEYSPAN_REVEAL_NAMES, KEYSPAN_INCLUDE_LOCATIONS
@@ -20,6 +21,7 @@ set -euo pipefail
 
 KEYSPAN_BIN="${KEYSPAN_BIN:-keyspan}"
 KEYSPAN_DB="${KEYSPAN_DB:?KEYSPAN_DB is required}"
+KEYSPAN_SCAN_LOG="${KEYSPAN_SCAN_LOG:?KEYSPAN_SCAN_LOG is required}"
 KEYSPAN_PATH="${KEYSPAN_PATH:-.}"
 KEYSPAN_NAME="${KEYSPAN_NAME:?KEYSPAN_NAME is required}"
 KEYSPAN_MIN_CONFIDENCE="${KEYSPAN_MIN_CONFIDENCE:-0.50}"
@@ -103,10 +105,13 @@ render_secret() {
 mkdir "$work/tree"
 copy_changed_yaml "$work/tree"
 "$KEYSPAN_BIN" --db "$work/touched.db" scan --name "$KEYSPAN_NAME" "$work/tree" > /dev/null 2> "$work/scan.log"
-# The report must not look complete when it is not: the scan stops at a number of
-# references, so a pull request could push its real secrets past the limit.
+# The report must not look complete when it is not. A changed workflow can hide
+# what it uses: every warning about one counts, unlike those about manifests, as
+# Helm templates are often not YAML. The full scan can stop at its limit and miss
+# other consumers.
 incomplete=""
-if grep -q 'the rest are ignored' "$work/scan.log"; then
+if grep -q 'warning: "\.github/workflows' "$work/scan.log" ||
+  grep -q 'the rest are ignored' "$KEYSPAN_SCAN_LOG"; then
   incomplete="true"
 fi
 ids="$("$KEYSPAN_BIN" --db "$work/touched.db" list --format json | jq -r '.[].id')"
@@ -153,7 +158,7 @@ if [ -n "$warning" ]; then
   md+="$warning"$'\n\n'
 fi
 if [ -n "$incomplete" ]; then
-  md+="> :warning: **This report is incomplete**: the scan left out some of the secrets that the changed files use. Its log says why; run keyspan locally on the changed files to see them."$'\n\n'
+  md+="> :warning: **This report is incomplete**: keyspan could not see every use of a secret. The warnings in the log of the \"Scan and ingest\" step say why."$'\n\n'
 fi
 if [ -z "$sections$incomplete" ]; then
   md+="No secret surfaces touched by this PR diff. :white_check_mark:"$'\n'

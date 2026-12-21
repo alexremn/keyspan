@@ -106,6 +106,7 @@ func runEntrypoint(t *testing.T, pr prRepo, env map[string]string) result {
 	vars := map[string]string{
 		"KEYSPAN_BIN":               keyspanBin,
 		"KEYSPAN_DB":                filepath.Join(tmp, "keyspan.db"),
+		"KEYSPAN_SCAN_LOG":          filepath.Join(tmp, "scan.log"),
 		"KEYSPAN_PATH":              ".",
 		"KEYSPAN_NAME":              "o/r",
 		"KEYSPAN_MIN_CONFIDENCE":    "0.50",
@@ -124,9 +125,11 @@ func runEntrypoint(t *testing.T, pr prRepo, env map[string]string) result {
 	}
 	scan := exec.Command(vars["KEYSPAN_BIN"], "--db", vars["KEYSPAN_DB"], "scan", "--name", vars["KEYSPAN_NAME"], vars["KEYSPAN_PATH"])
 	scan.Dir = pr.dir
-	if out, err := scan.CombinedOutput(); err != nil {
+	out, err := scan.CombinedOutput()
+	if err != nil {
 		t.Fatalf("scan: %v\n%s", err, out)
 	}
+	writeFile(t, tmp, "scan.log", string(out))
 	script, err := filepath.Abs("entrypoint.sh")
 	if err != nil {
 		t.Fatalf("abs script: %v", err)
@@ -134,7 +137,7 @@ func runEntrypoint(t *testing.T, pr prRepo, env map[string]string) result {
 	cmd := exec.Command("bash", script)
 	cmd.Dir = pr.dir
 	cmd.Env = cleanEnv(vars)
-	out, err := cmd.CombinedOutput()
+	out, err = cmd.CombinedOutput()
 	res := result{output: string(out)}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -491,6 +494,11 @@ func TestEntrypointSaysWhenTheScanStoppedEarly(t *testing.T) {
 			add("z.yml", wanted)(dir)
 		}),
 		"flood in the repository": newPR(t, add("a.yml", flood.String()), add("z.yml", wanted)),
+		// The report has the secret, but not its consumer in z.yml.
+		"flood hides another consumer": newPR(t, func(dir string) {
+			add("b.yml", flood.String())(dir)
+			add("z.yml", wanted)(dir)
+		}, add("a.yml", wanted)),
 	}
 	for name, pr := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -505,6 +513,28 @@ func TestEntrypointSaysWhenTheScanStoppedEarly(t *testing.T) {
 			}
 			if n := countCalls(calls, "POST"); n != 1 {
 				t.Errorf("POSTs = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A workflow can use secrets without naming them, or be unreadable.
+func TestEntrypointSaysWhenAChangedWorkflowHidesItsSecrets(t *testing.T) {
+	const incomplete, clean = "**This report is incomplete**", ":white_check_mark:"
+	tests := []struct{ name, file, content, want, not string }{
+		{"whole context", ".github/workflows/x.yml", "jobs:\n  j: {steps: [{run: \"x ${{ toJSON(secrets) }}\"}]}\n", incomplete, clean},
+		{"inherit", ".github/workflows/x.yml", "jobs:\n  j: {uses: o/other/.github/workflows/w.yml@v1, secrets: inherit}\n", incomplete, clean},
+		{"invalid", ".github/workflows/x.yml", "jobs: [\n", incomplete, clean},
+		// Helm templates are often not YAML; a notice on each would be noise.
+		{"template", "chart/templates/x.yaml", "{{- if .Values.x }}\na: [\n", clean, incomplete},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := runEntrypoint(t, newPR(t, nil, func(dir string) { writeFile(t, dir, tt.file, tt.content) }), nil)
+
+			mustSucceed(t, res)
+			if !strings.Contains(res.summary, tt.want) || strings.Contains(res.summary, tt.not) {
+				t.Errorf("want %q and not %q:\n%s", tt.want, tt.not, res.summary)
 			}
 		})
 	}
