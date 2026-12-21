@@ -132,9 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to its file and line. Finding IDs now differ from one database to another,
   as fingerprint-keyed secrets already did; `finding:<id>` refs stay valid
   within one database.
-- `--out` now sets an existing file to `0600` before writing the report into
-  it, as it already did for a new file; a file left `0644` stayed readable by
-  other users.
+- `--out` now sets an existing regular file to `0600` before writing the
+  report into it, as it already did for a new file; a file left `0644` stayed
+  readable by other users. A device such as `/dev/null` keeps its mode.
 
 ## [1.0.7] - 2026-12-07
 

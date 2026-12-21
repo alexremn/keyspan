@@ -5,7 +5,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -84,14 +83,9 @@ func exportWriter(cmd *cobra.Command, out string) (io.Writer, func(), error) {
 	if out == "" {
 		return cmd.OutOrStdout(), func() {}, nil
 	}
-	f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	f, err := openOut(out)
 	if err != nil {
 		return nil, func() {}, err
-	}
-	// An existing file keeps its mode on open; tighten it like a new one.
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return nil, func() {}, fmt.Errorf("chmod --out file: %w", err)
 	}
 	return f, func() { _ = f.Close() }, nil
 }
