@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   linked to the same name elsewhere by `name-match` at 0.55. Before, all
   environments of a repository shared one node at 1.00, so rotating the staging
   value looked certain to break production.
+- **Before you rotate a repository-wide secret, check the low matches too.** A job
+  with an `environment` that does not define the secret itself may use the
+  repository's. A workflow does not show this, so such a job is now `[low 0.55]`
+  instead of `[high 1.00]`, and `--min-confidence 0.6` hides it.
 - `blast-radius <name>` exits with code 2 and lists the candidates when the name
   is read in more than one environment, or both with and without one, unless only
   one is written in exactly that case. Pick one with `id:<id>`.

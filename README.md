@@ -84,7 +84,12 @@ places are linked at 0.55, never merged.
 A secret read by a job with a GitHub `environment` belongs to that environment:
 rotating `DB_PASSWORD` in `staging` shows the `production` jobs that read the
 same name only as `[low 0.55]`, as a workflow does not show which of them share a
-value. When a name is used in several places, `blast-radius DB_PASSWORD` exits
+value. For the same reason, a job that uses its environment only for approvals
+and really reads the repository-wide secret is `[low 0.55]` too: before you
+rotate a repository-wide secret, check the low matches, and do not hide them with
+`--min-confidence`.
+
+When a name is used in several places, `blast-radius DB_PASSWORD` exits
 with code 2 and lists them; pick one with its `id:`. (A name written in exactly
 that case wins over other spellings.) An environment set by an expression is
 shown as `${{ inputs.env }} in deploy.yml`.
