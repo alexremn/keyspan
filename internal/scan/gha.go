@@ -240,7 +240,7 @@ func without(m map[string]any, keys ...string) map[string]any {
 func (s *ghaScanner) addConsumer(ref string, attrs map[string]string, addNode func(graph.Node)) string {
 	attrs["surface"] = ghaSurface
 	attrs["repo"] = s.opts.Repo
-	id := graph.NodeID(graph.NodeConsumer, "gha:"+s.opts.Repo+"/"+ref)
+	id := graph.NodeID(graph.NodeConsumer, "gha:"+keyPart(s.opts.Repo)+"/"+ref)
 	addNode(graph.Node{ID: id, Type: graph.NodeConsumer, Name: "gha:" + ref, Attrs: attrs})
 	return id
 }
@@ -251,7 +251,7 @@ func (s *ghaScanner) emitSecretReference(
 	addNode func(graph.Node),
 	addEdge func(graph.Edge),
 ) {
-	secretID := graph.NodeID(graph.NodeSecret, "gha:"+s.opts.Repo+"/"+normalize.IdentityName(secretRawName))
+	secretID := graph.NodeID(graph.NodeSecret, "gha:"+keyPart(s.opts.Repo)+"/"+keyPart(normalize.IdentityName(secretRawName)))
 	addNode(graph.Node{
 		ID:    secretID,
 		Type:  graph.NodeSecret,
