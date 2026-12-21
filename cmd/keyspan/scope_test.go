@@ -409,3 +409,43 @@ func TestSlashInLabelOrNamespaceDoesNotJoinTwoSources(t *testing.T) {
 		}
 	}
 }
+
+func TestFindingSecretsShowTheirTool(t *testing.T) {
+	// Arrange: one redacted finding from each tool, both named after rule "aws".
+	dir := t.TempDir()
+	gl := filepath.Join(dir, "gitleaks.json")
+	th := filepath.Join(dir, "trufflehog.jsonl")
+	files := map[string]string{
+		gl: `[{"RuleID":"aws","File":"a.env","StartLine":1,"Fingerprint":"a.env:aws:1","Secret":"REDACTED"}]`,
+		th: `{"DetectorName":"aws","SourceMetadata":{"Data":{"Filesystem":{"file":"b.env","line":2}}}}` + "\n",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := filepath.Join(t.TempDir(), "keyspan.db")
+	for _, args := range [][]string{{"gitleaks", gl}, {"trufflehog", th}} {
+		if err := scanInto(t, db, append([]string{"ingest"}, args...)...); err != nil {
+			t.Fatalf("ingest %v: %v", args, err)
+		}
+	}
+	resetFlags(t)
+
+	// Act
+	refOut, refErr := runCLI("--db", db, "blast-radius", "name:aws")
+	listOut, listErr := runCLI("--db", db, "--format", "human", "list")
+
+	// Assert
+	if exitCodeFor(refErr) != exitUsage || listErr != nil {
+		t.Fatalf("blast-radius err = %v (want exit 2), list err = %v", refErr, listErr)
+	}
+	for _, tool := range []string{"gitleaks", "trufflehog"} {
+		if !strings.Contains(refOut, "(secret) aws  "+tool+"\n") {
+			t.Errorf("candidates miss the %s secret:\n%s", tool, refOut)
+		}
+		if !strings.Contains(listOut, "  aws  "+tool+"  0 consumer(s)\n") {
+			t.Errorf("list misses the %s secret:\n%s", tool, listOut)
+		}
+	}
+}
