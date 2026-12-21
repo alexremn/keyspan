@@ -137,12 +137,12 @@ func TestEntrypointCommentWarnsWhenForbidden(t *testing.T) {
 // GitHub refuses a comment over 65,536 characters, so a pull request could
 // otherwise keep the report out of its own comments.
 func TestEntrypointCommentIsCutToWhatGitHubAccepts(t *testing.T) {
-	const secrets = 100
+	const secrets = 200
 	var refs strings.Builder
 	for i := range secrets {
 		fmt.Fprintf(&refs, "${{ secrets.A%d }}", i)
 	}
-	job := "  j: {environment: " + strings.Repeat("e", 900) + ", env: {X: \"" + refs.String() + "\"}}\n"
+	job := "  j: {environment: " + strings.Repeat("e", 480) + ", env: {X: \"" + refs.String() + "\"}}\n"
 	pr := newPR(t, nil, func(dir string) {
 		writeFile(t, dir, ".github/workflows/x.yml", "on: push\njobs:\n"+job)
 	})

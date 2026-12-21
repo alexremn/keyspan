@@ -102,7 +102,13 @@ render_secret() {
 # by ID against the full DB so correlations with unchanged files still count.
 mkdir "$work/tree"
 copy_changed_yaml "$work/tree"
-"$KEYSPAN_BIN" --db "$work/touched.db" scan --name "$KEYSPAN_NAME" "$work/tree" > /dev/null 2>&1
+"$KEYSPAN_BIN" --db "$work/touched.db" scan --name "$KEYSPAN_NAME" "$work/tree" > /dev/null 2> "$work/scan.log"
+# The report must not look complete when it is not: the scan stops at a number of
+# references, so a pull request could push its real secrets past the limit.
+incomplete=""
+if grep -q 'the rest are ignored' "$work/scan.log"; then
+  incomplete="true"
+fi
 ids="$("$KEYSPAN_BIN" --db "$work/touched.db" list --format json | jq -r '.[].id')"
 
 loc_flag=()
@@ -122,7 +128,8 @@ for id in $ids; do
     blast-radius "id:$id" --format json "${loc_flag[@]}")" || rc=$?
   if [ "$rc" -eq 3 ]; then
     left=$((left - 1))
-    continue # not in the full DB: nothing to report
+    incomplete="true" # the full scan, which reads the same files, left it out
+    continue
   elif [ "$rc" -ne 0 ]; then
     exit "$rc"
   fi
@@ -145,9 +152,12 @@ fi
 if [ -n "$warning" ]; then
   md+="$warning"$'\n\n'
 fi
-if [ -z "$sections" ]; then
+if [ -n "$incomplete" ]; then
+  md+="> :warning: **This report is incomplete**: the scan left out some of the secrets that the changed files use. Its log says why; run keyspan locally on the changed files to see them."$'\n\n'
+fi
+if [ -z "$sections$incomplete" ]; then
   md+="No secret surfaces touched by this PR diff. :white_check_mark:"$'\n'
-else
+elif [ -n "$sections" ]; then
   md+="$sections"
   md+="_Total consumers across touched secrets: ${total}_"$'\n'
 fi
@@ -167,7 +177,7 @@ post_comment() {
   ids="$(gh api --paginate "$endpoint" --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")" || return 1
   if [ -n "$ids" ]; then
     gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" -F body="@$work/comment.md" > /dev/null
-  elif [ -n "$sections" ]; then
+  elif [ -n "$sections$incomplete" ]; then
     gh api --method POST "$endpoint" -F body="@$work/comment.md" > /dev/null
   fi
 }

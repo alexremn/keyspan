@@ -35,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A report too long for a GitHub comment is cut, and says how many secrets are
   not shown. Before, no comment was posted.
 - A scan stops at 50,000 references to GitHub secrets, with a warning, so a small
-  hostile workflow cannot fill the memory and the disk.
+  hostile workflow cannot fill the memory and the disk. The GitHub Action's
+  comment then says that it is incomplete.
 
 ## [1.2.0] - 2026-12-21
 

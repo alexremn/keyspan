@@ -5,6 +5,8 @@ package scan
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,9 +28,12 @@ const (
 	ghaEnvIndirectRuleID = "gha-env-indirection"
 	ghaWorkflowsRelpath  = ".github/workflows"
 
-	// maxEnvironmentLen bounds the text put on every secret of a job. GitHub
-	// allows 255 characters in a name; an expression can be longer.
-	maxEnvironmentLen = 1000
+	// maxEnvironmentLen bounds the environment and job names put on every secret
+	// of a job. GitHub allows 255 characters in an environment's name; an
+	// expression can be longer.
+	maxEnvironmentLen = 500
+	// shortEnvironmentLen is how much of a longer text is shown.
+	shortEnvironmentLen = 100
 
 	// maxGHAReferences bounds a scan: a file of a few KB can multiply its
 	// workflow-level secrets by its environments. 60 real repos have 448 in all.
@@ -153,12 +158,7 @@ func (s *ghaScanner) scanWorkflowFile(
 	jobs := asMap(wf["jobs"])
 	environments := map[string]ghaEnvironment{}
 	for jobName, job := range jobs {
-		if e, ok := jobEnvironment(relpath, jobName, asMap(job)); ok {
-			environments[jobName] = e
-		}
-	}
-	if len(environments) < len(jobs) {
-		s.opts.warn(relpath, "a job's environment name is too long; its secrets are ignored")
+		environments[jobName] = jobEnvironment(relpath, jobName, asMap(job))
 	}
 
 	if refs := secretRefs(without(wf, "on", "jobs")); len(refs) > 0 {
@@ -171,7 +171,7 @@ func (s *ghaScanner) scanWorkflowFile(
 	}
 
 	wfEnv := envSecrets(wf["env"])
-	for _, jobName := range sortedKeys(environments) {
+	for _, jobName := range sortedKeys(jobs) {
 		s.scanJob(relpath, jobName, asMap(jobs[jobName]), environments[jobName], wfEnv, addNode, addEdge)
 	}
 }
@@ -222,22 +222,21 @@ type ghaEnvironment struct {
 	name string // what to show: the name, or the expression and where it is
 }
 
-// jobEnvironment returns the job's environment, or false when its text is too
-// long to store. GitHub ignores the case of a name. An expression has one value
-// per file in a run, or one per job when it reads a context that differs per
-// job; two files are never assumed to agree.
-func jobEnvironment(relpath, jobName string, job map[string]any) (ghaEnvironment, bool) {
+// jobEnvironment returns the job's environment. GitHub ignores the case of a
+// name. An expression has one value per file in a run, or one per job when it
+// reads a context that differs per job; two files are never assumed to agree.
+func jobEnvironment(relpath, jobName string, job map[string]any) ghaEnvironment {
 	value := job["environment"]
 	if m := asMap(value); m != nil {
 		value = m["name"]
 	}
 	name, _ := value.(string)
 	name = strings.TrimSpace(name)
-	if len(name) > maxEnvironmentLen {
-		return ghaEnvironment{}, false
+	if name != "" && len(name)+len(jobName) > maxEnvironmentLen {
+		return longEnvironment(relpath, jobName, name)
 	}
 	if !strings.Contains(name, "${{") {
-		return ghaEnvironment{key: keyPart(normalize.IdentityName(name)), name: name}, true
+		return ghaEnvironment{key: keyPart(normalize.IdentityName(name)), name: name}
 	}
 	// Expressions ignore case too, and the spaces around their body.
 	expr := exprRe.ReplaceAllStringFunc(name, func(e string) string {
@@ -252,28 +251,36 @@ func jobEnvironment(relpath, jobName string, job map[string]any) (ghaEnvironment
 		e.key += "#" + keyPart(jobName)
 		e.name += "#" + jobName
 	}
-	return e, true
+	return e
+}
+
+// longEnvironment stands for an environment whose text is too long to put on
+// every secret. Only the job itself is assumed to share it. A raw '#' starts no
+// other key, as escaped parts hold none.
+func longEnvironment(relpath, jobName, name string) ghaEnvironment {
+	sum := sha256.Sum256([]byte(keyPart(relpath) + "#" + keyPart(jobName)))
+	id := hex.EncodeToString(sum[:16])
+	short := strings.ToValidUTF8(name[:min(len(name), shortEnvironmentLen)], "")
+	return ghaEnvironment{key: "#" + id, name: short + "... in " + path.Base(relpath) + " (job " + id[:8] + ")"}
 }
 
 // workflowEnvironments returns the distinct environments a workflow-level env is
 // evaluated in: the runner does it in each job, with that job's secrets. A job
 // that calls a reusable workflow has no env; with no other job, the result is
-// the zero environment. Jobs missing from environments are left out.
+// the zero environment.
 func workflowEnvironments(jobs map[string]any, environments map[string]ghaEnvironment) []ghaEnvironment {
 	var out []ghaEnvironment
 	seen := map[string]bool{}
-	hasEnv := false
 	for _, jobName := range sortedKeys(jobs) {
 		if asMap(jobs[jobName])["uses"] != nil {
 			continue
 		}
-		hasEnv = true
-		if e, ok := environments[jobName]; ok && !seen[e.key] {
+		if e := environments[jobName]; !seen[e.key] {
 			seen[e.key] = true
 			out = append(out, e)
 		}
 	}
-	if !hasEnv {
+	if len(out) == 0 {
 		return []ghaEnvironment{{}}
 	}
 	return out
