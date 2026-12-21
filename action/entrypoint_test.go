@@ -539,3 +539,36 @@ func TestEntrypointSaysWhenAChangedWorkflowHidesItsSecrets(t *testing.T) {
 		})
 	}
 }
+
+// Such files are not copied into the scan, so the report must not look complete.
+func TestEntrypointSaysWhenItSkipsAChangedWorkflow(t *testing.T) {
+	const content = "on: push\njobs:\n  j: {steps: [{run: \"x ${{ secrets.S }}\"}]}\n"
+	tests := []struct {
+		name, path string // path is KEYSPAN_PATH
+		change     func(dir string)
+		incomplete bool
+	}{
+		{"tab in the name", ".", func(dir string) { writeFile(t, dir, ".github/workflows/a\tb.yml", content) }, true},
+		{"symlink", ".", func(dir string) {
+			writeFile(t, dir, ".github/workflows/README.md", content)
+			if err := os.Symlink("README.md", filepath.Join(dir, ".github/workflows/x.yml")); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"outside the scanned folder", "app", func(dir string) { writeFile(t, dir, ".github/workflows/a\tb.yml", content) }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pr := newPR(t, func(dir string) { writeFile(t, dir, "app/README.md", "x") }, tt.change)
+			res := runEntrypoint(t, pr, map[string]string{"KEYSPAN_PATH": tt.path})
+
+			mustSucceed(t, res)
+			if got := strings.Contains(res.summary, "**This report is incomplete**"); got != tt.incomplete {
+				t.Errorf("says it is incomplete = %v, want %v:\n%s", got, tt.incomplete, res.summary)
+			}
+			if got := strings.Contains(res.summary, ":white_check_mark:"); got == tt.incomplete {
+				t.Errorf("has a check mark = %v:\n%s", got, res.summary)
+			}
+		})
+	}
+}
