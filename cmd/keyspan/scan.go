@@ -25,7 +25,8 @@ func newScanCmd() *cobra.Command {
 		Long: `scan walks each <path> with every registered scanner and replaces what an
 earlier scan of that path stored, so rows for deleted files go away. Each path is
 stored under a name: its folder's base name, or --name. Two folders cannot share
-a name in one DB.
+a name in one DB: a name another folder holds is refused, unless --name gives it,
+which moves the name to this folder and deletes what the other folder stored.
 
 Scanners run on each path:
   - GitHub Actions: discovers secrets.* references and env: indirections in .github/workflows/*.yml
@@ -41,13 +42,15 @@ After scanning, correlation edges are computed and persisted so blast-radius que
 	return cmd
 }
 
-// scanTarget is a root to scan and the store source its rows go to.
+// scanTarget is a root to scan, the store source its rows go to, and the key of
+// a source whose label it takes over, if any.
 type scanTarget struct {
-	root string
-	src  store.Source
+	root     string
+	src      store.Source
+	replaces string
 }
 
-// runScan names every root and checks the names are free, scans every root,
+// runScan names every root and checks the names are free or taken over, scans every root,
 // then replaces each root's rows and the correlates edges in one transaction
 // under a single run. The graph is unchanged if a check, a scan or the write
 // fails, and a failed check leaves the DB unchanged.
@@ -66,7 +69,7 @@ func runScan(cmd *cobra.Command, roots []string) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer s.Close()
-	if err := checkLabelsFree(s, targets); err != nil {
+	if err := claimLabels(s, targets, name != ""); err != nil {
 		return err
 	}
 	runID, err := s.BeginRun("scan", roots)
@@ -102,7 +105,7 @@ func scanRoots(cmd *cobra.Command, targets []scanTarget, salt []byte) ([]store.S
 		if err != nil {
 			return nil, 0, err
 		}
-		rows[i] = store.SourceRows{Source: t.src, Nodes: nodes, Edges: edges}
+		rows[i] = store.SourceRows{Source: t.src, Replaces: t.replaces, Nodes: nodes, Edges: edges}
 		warnings += n
 	}
 	return rows, warnings, nil
@@ -139,15 +142,24 @@ func scanTargets(roots []string, name string) ([]scanTarget, error) {
 	return targets, nil
 }
 
-// checkLabelsFree fails if the DB already holds a label under another key.
-func checkLabelsFree(s *store.Store, targets []scanTarget) error {
-	for _, t := range targets {
+// claimLabels checks each target's label in the DB. A label another scanned
+// folder holds is taken over when explicit (--name was given), else refused; a
+// label an ingested report holds is always refused.
+func claimLabels(s *store.Store, targets []scanTarget, explicit bool) error {
+	for i, t := range targets {
 		key, err := s.SourceKey(t.src.Label)
 		if err != nil {
 			return err
 		}
-		if key != "" && key != t.src.Key {
-			return labelTakenError(t.src.Label, strings.TrimPrefix(key, scanKeyPrefix), strings.TrimPrefix(t.src.Key, scanKeyPrefix))
+		switch {
+		case key == "" || key == t.src.Key:
+		case !strings.HasPrefix(key, scanKeyPrefix):
+			return fmt.Errorf("%w: %q is the name of an ingested report; choose another --name", errUsage, t.src.Label)
+		case explicit:
+			targets[i].replaces = key
+		default:
+			return fmt.Errorf("%w: %q was already scanned from %q; use --name %q to rescan it from %q, or another --name to keep both",
+				errUsage, t.src.Label, strings.TrimPrefix(key, scanKeyPrefix), t.src.Label, strings.TrimPrefix(t.src.Key, scanKeyPrefix))
 		}
 	}
 	return nil

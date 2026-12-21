@@ -25,6 +25,8 @@ repositories.
   stored, but only Kubernetes namespace owners are shown today.
 - **GitHub environment secrets**: tell environment secrets apart from each other
   and from a repository secret of the same name.
+- **`forget <label>`**: remove one source and its rows, so the findings of
+  reports ingested from a new path each time stop adding up.
 - **Other redaction placeholders**: treat placeholders other than `REDACTED`
   (such as `***`) as redacted, so such findings stop linking to each other by
   value.
