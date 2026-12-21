@@ -93,7 +93,10 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	}
 	var scanNodes []graph.Node
 	var scanEdges []graph.Edge
-	for _, sc := range scan.Scanners(scan.ScanOptions{FingerprintInline: true, Salt: salt}) {
+	scanOpts := scan.ScanOptions{FingerprintInline: true, Salt: salt, Warn: func(file, reason string) {
+		log.Printf("%s: %s", file, reason)
+	}}
+	for _, sc := range scan.Scanners(scanOpts) {
 		ns, es, err := sc.Scan(ctx, root)
 		if err != nil {
 			t.Fatalf("scanner %s: %v", sc.Name(), err)
@@ -101,6 +104,10 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 		scanNodes = append(scanNodes, ns...)
 		scanEdges = append(scanEdges, es...)
 	}
+	// testdata/.github/CODEOWNERS holds the value as an owner and in a comment.
+	ownerNodes, ownerEdges := scan.CodeOwners(root, scanOpts, scanEdges)
+	scanNodes = append(scanNodes, ownerNodes...)
+	scanEdges = append(scanEdges, ownerEdges...)
 	// 3) Store the scan and the correlates edges computed over the result.
 	scanRows := []store.SourceRows{{Source: store.Source{Key: "scan:" + root, Label: "testdata"}, Nodes: scanNodes, Edges: scanEdges}}
 	if _, err := st.ReplaceSources(runID2, scanRows, correlateAll); err != nil {
@@ -151,6 +158,9 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 
 	for _, raw := range []string{knownSecret, pairKeyID, pairSecret, pair2KeyID, pair2Secret} {
 		assertAbsent(t, []byte(raw), dbPath, renderOutputs, logBuf.Bytes())
+	}
+	if !bytes.Contains(renderOutputs["name:aws-creds json"], []byte("@o/sre")) {
+		t.Errorf("json output lacks the owner from CODEOWNERS, so the invariant did not cover it")
 	}
 	// Assert: the scanned folder's absolute path is absent from every renderer output.
 	for format, out := range renderOutputs {

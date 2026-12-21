@@ -34,22 +34,41 @@ func repoWithGoodWorkflow(t *testing.T) string {
 // errors or does not return within a few seconds.
 func ghaScanPromptly(t *testing.T, root string) (names map[string]bool, warnings []string) {
 	t.Helper()
+	return promptly(t, func(opts ScanOptions) ([]graph.Node, error) {
+		nodes, _, err := newGHAScanner(opts).Scan(context.Background(), root)
+		return nodes, err
+	})
+}
+
+// codeOwnersPromptly runs CodeOwners over root for one consumer, like ghaScanPromptly.
+func codeOwnersPromptly(t *testing.T, root string) (names map[string]bool, warnings []string) {
+	t.Helper()
+	return promptly(t, func(opts ScanOptions) ([]graph.Node, error) {
+		nodes, _ := CodeOwners(root, opts, []graph.Edge{usesSecretIn("x", "x")})
+		return nodes, nil
+	})
+}
+
+// promptly returns the names of the nodes run emits and its warnings, and fails
+// the test if run errors or does not return within a few seconds.
+func promptly(t *testing.T, run func(ScanOptions) ([]graph.Node, error)) (names map[string]bool, warnings []string) {
+	t.Helper()
 	type result struct {
 		nodes []graph.Node
 		err   error
 	}
 	done := make(chan result, 1)
-	s := newGHAScanner(ScanOptions{Warn: func(file, reason string) {
+	opts := ScanOptions{Warn: func(file, reason string) {
 		warnings = append(warnings, file+": "+reason)
-	}})
+	}}
 	go func() {
-		nodes, _, err := s.Scan(context.Background(), root)
+		nodes, err := run(opts)
 		done <- result{nodes, err}
 	}()
 	select {
 	case r := <-done:
 		if r.err != nil {
-			t.Fatalf("Scan() error = %v", r.err)
+			t.Fatalf("scan error = %v", r.err)
 		}
 		names = map[string]bool{}
 		for _, n := range r.nodes {
@@ -57,12 +76,12 @@ func ghaScanPromptly(t *testing.T, root string) (names map[string]bool, warnings
 		}
 		return names, warnings
 	case <-time.After(5 * time.Second):
-		t.Fatalf("Scan() did not return within 5s")
+		t.Fatalf("scan did not return within 5s")
 	}
 	return nil, nil
 }
 
-func TestGHAScannerSkipsCodeownersThatIsNotARegularFile(t *testing.T) {
+func TestCodeOwnersSkipsAFileThatIsNotARegularFile(t *testing.T) {
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "CODEOWNERS"), []byte("* @evil\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -88,20 +107,20 @@ func TestGHAScannerSkipsCodeownersThatIsNotARegularFile(t *testing.T) {
 			}
 
 			// Act
-			names, warnings := ghaScanPromptly(t, root)
+			names, warnings := codeOwnersPromptly(t, root)
 
 			// Assert
 			if want := ".github/CODEOWNERS: not a regular file"; strings.Join(warnings, "|") != want {
 				t.Errorf("warnings = %v, want [%s]", warnings, want)
 			}
-			if !names["GOOD"] || names["@evil"] {
-				t.Errorf("names = %v, want GOOD and no owner from the target", names)
+			if names["@evil"] {
+				t.Errorf("names = %v, want no owner from the target", names)
 			}
 		})
 	}
 }
 
-func TestGHAScannerSkipsCodeownersWithAnOverlongLine(t *testing.T) {
+func TestCodeOwnersSkipsAFileWithAnOverlongLine(t *testing.T) {
 	// Arrange: one line longer than bufio.Scanner's 64 KiB limit.
 	root := repoWithGoodWorkflow(t)
 	content := "* @" + strings.Repeat("a", 70*1024) + "\n"
@@ -110,14 +129,11 @@ func TestGHAScannerSkipsCodeownersWithAnOverlongLine(t *testing.T) {
 	}
 
 	// Act
-	names, warnings := ghaScanPromptly(t, root)
+	_, warnings := codeOwnersPromptly(t, root)
 
 	// Assert
 	if want := ".github/CODEOWNERS: not valid CODEOWNERS"; strings.Join(warnings, "|") != want {
 		t.Errorf("warnings = %v, want [%s]", warnings, want)
-	}
-	if !names["GOOD"] {
-		t.Errorf("names = %v, want GOOD", names)
 	}
 }
 
@@ -155,17 +171,21 @@ func TestGHAScannerDoesNotReadGithubFolderOutsideTheRoot(t *testing.T) {
 
 	// Act
 	names, warnings := ghaScanPromptly(t, root)
+	owners, ownerWarnings := codeOwnersPromptly(t, root)
 
 	// Assert
-	if names["LEAK"] || names["@evil"] {
-		t.Errorf("names = %v, want nothing from outside the root", names)
+	if names["LEAK"] || owners["@evil"] {
+		t.Errorf("names = %v, owners = %v, want nothing from outside the root", names, owners)
 	}
 	if want := ".github/workflows: cannot be read"; strings.Join(warnings, "|") != want {
 		t.Errorf("warnings = %v, want [%s]", warnings, want)
 	}
+	if want := ".github/CODEOWNERS: cannot be read"; strings.Join(ownerWarnings, "|") != want {
+		t.Errorf("owner warnings = %v, want [%s]", ownerWarnings, want)
+	}
 }
 
-func TestGHAScannerDoesNotReadDocsFolderOutsideTheRoot(t *testing.T) {
+func TestCodeOwnersDoesNotReadDocsFolderOutsideTheRoot(t *testing.T) {
 	// Arrange: docs points at a folder outside the tree that holds a CODEOWNERS.
 	outside := t.TempDir()
 	writeTree(t, outside, map[string]string{"CODEOWNERS": "* @evil\n"})
@@ -175,11 +195,11 @@ func TestGHAScannerDoesNotReadDocsFolderOutsideTheRoot(t *testing.T) {
 	}
 
 	// Act
-	names, warnings := ghaScanPromptly(t, root)
+	names, warnings := codeOwnersPromptly(t, root)
 
 	// Assert
-	if !names["GOOD"] || names["@evil"] {
-		t.Errorf("names = %v, want GOOD and no owner from outside the root", names)
+	if names["@evil"] {
+		t.Errorf("names = %v, want no owner from outside the root", names)
 	}
 	if want := "docs/CODEOWNERS: cannot be read"; strings.Join(warnings, "|") != want {
 		t.Errorf("warnings = %v, want [%s]", warnings, want)
@@ -196,12 +216,13 @@ func TestGHAScannerFollowsGithubFolderLinkedInsideTheRoot(t *testing.T) {
 
 	// Act
 	names, warnings := ghaScanPromptly(t, root)
+	owners, ownerWarnings := codeOwnersPromptly(t, root)
 
 	// Assert
-	if !names["GOOD"] || !names["@org/team"] {
-		t.Errorf("names = %v, want GOOD and @org/team", names)
+	if !names["GOOD"] || !owners["@org/team"] {
+		t.Errorf("names = %v, owners = %v, want GOOD and @org/team", names, owners)
 	}
-	if len(warnings) != 0 {
-		t.Errorf("warnings = %v, want none", warnings)
+	if len(warnings)+len(ownerWarnings) != 0 {
+		t.Errorf("warnings = %v %v, want none", warnings, ownerWarnings)
 	}
 }

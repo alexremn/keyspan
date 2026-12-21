@@ -548,3 +548,22 @@ func TestLabelTakenExitsTwo(t *testing.T) {
 		t.Errorf("exitCodeFor(ErrLabelTaken) = %d, want %d", got, exitUsage)
 	}
 }
+
+func TestBlastRadiusShowsCodeownersWithoutWorkflows(t *testing.T) {
+	// Arrange: a manifests-only repo, so there is no .github/workflows.
+	repo := scopeRepo(t, "infra", map[string]string{
+		".github/CODEOWNERS": "* @o/platform\n/k8s/ @o/sre\n",
+		"k8s/d.yaml":         deploymentIn("prod", "db"),
+	})
+
+	// Act
+	out, err := runCLI("--db", scopeDB(t, repo), "blast-radius", "name:db")
+
+	// Assert
+	if err != nil {
+		t.Fatalf("blast-radius: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "owners: @o/sre, prod\n") {
+		t.Errorf("output lacks %q:\n%s", "owners: @o/sre, prod", out)
+	}
+}
