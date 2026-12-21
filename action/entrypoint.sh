@@ -79,11 +79,12 @@ render_secret() {
       | if . == null then "-"
         elif .line > 0 then "\(.file):\(.line)" | cell
         else .file | cell end;
+    def owners: [.owners[]?.name | cell] | if . == [] then "-" else join(", ") end;
     def cols: ["Consumer", "Band"]
-      + (if $reveal == "true" then ["Name"] else [] end)
+      + (if $reveal == "true" then ["Name", "Owners"] else [] end)
       + (if $locs == "true" then ["Location"] else [] end);
     def row: [(.node.attrs.surface // "consumer"), (.band | ascii_upcase[0:1] + .[1:])]
-      + (if $reveal == "true" then [.node.name | cell] else [] end)
+      + (if $reveal == "true" then [(.node.name | cell), owners] else [] end)
       + (if $locs == "true" then [location] else [] end);
     def line: "| " + join(" | ") + " |";
     (if $reveal == "true" then "### Secret \(.start.name | cell)" else "### secret (masked)" end)

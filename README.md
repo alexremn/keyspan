@@ -183,7 +183,7 @@ computed.
 | `db` | `${{ runner.temp }}/keyspan.db` | Graph DB path. |
 | `min-confidence` | `0.50` | Lowest correlation confidence to report. |
 | `report` | | A gitleaks JSON report to ingest first. |
-| `reveal-names` | `false` | Show secret and consumer names. |
+| `reveal-names` | `false` | Show secret, consumer and owner names. |
 | `include-locations` | `false` | Show the file (and line) of each reference. |
 
 The action scans your checkout under the repository's name
