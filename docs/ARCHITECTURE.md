@@ -177,20 +177,24 @@ Every node and edge belongs to a source:
 | Source key | Label | Written by |
 |------------|-------|------------|
 | `scan:<absolute path>` | the folder's base name, or `--name` | `scan` |
-| `ingest:<tool>:<absolute report path>` | the source key | `ingest` |
+| `ingest:<tool>:<absolute report path>` | the source key, or `--name` | `ingest` |
 
 Labels are unique: a second folder with a label already taken is refused
 (exit 2) and nothing is written, unless `--name` gives that label, which deletes
-the folder source that held it and its rows in the same transaction. A label an
-`ingest:` source holds is never taken over. Known limit: an `ingest:` source is
-never removed, so a report written to a new path each time adds its findings
-again until the DB file is recreated. A `scan` or `ingest` replaces all of its
+the folder source that held it and its rows in the same transaction. `ingest
+--name` does the same with a label held by a report of the same tool. A label is
+never taken over from the other kind of source, or from another tool's report.
+Without `--name`, a report written to a new path each time adds its findings to
+those of the older ones. `forget <label...>` deletes sources and their rows, all
+or none, and recomputes the `correlates` edges; an unknown label exits 3. The
+`runs` table keeps the paths given to past commands, also after a `forget`. A `scan` or `ingest` replaces all of its
 sources' rows and recomputes the `correlates` edges, which live in their own
 table, in one transaction, so the nodes of a deleted file go away on the next
 scan of its folder and a failed command leaves the DB as it was. `recorrelate`
 only recomputes the `correlates` edges. When two sources hold the same id, the source whose
 key sorts first wins on load, but a node without a fingerprint takes one from a
 later source. Pragmas: WAL, `busy_timeout(5000)`, `foreign_keys(on)`,
+`secure_delete(on)` (deleted rows are overwritten in the file),
 `SetMaxOpenConns(1)`. File mode `0600`. `db_salt` (256-bit) lives in `meta`.
 `PRAGMA user_version` is checked at open; mismatch refuses with a
 hint to delete the DB file (no silent migration).

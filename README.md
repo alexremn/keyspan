@@ -113,9 +113,16 @@ again replaces what it contributed, so deleted files drop out. Give two folders
 with the same base name their own names with `scan --name`. When a folder moves
 (a fresh clone in a new temporary directory, a renamed folder), `scan --name
 <name> <new path>` moves the name to the new path and deletes what the old path
-stored; without `--name`, a name another path holds is refused. A report
-ingested from a new path each time is a new source, so its findings add up
-until the DB file is recreated.
+stored; without `--name`, a name another path holds is refused.
+
+A report ingested from a new path each time is a new source, so the findings of
+older reports stay, fixed ones included. Give it a fixed name, and each report
+replaces the last one of that tool; remove what is no longer needed with `forget`:
+
+```bash
+./keyspan ingest gitleaks --name ci /tmp/build-42/report.json
+./keyspan forget ingest:gitleaks:/tmp/build-41/report.json   # an unknown label lists the known ones
+```
 
 Committed samples for all formats live in
 [examples/outputs/](examples/outputs/) (`blast-radius.txt`, `.json`, `.html`).
@@ -166,8 +173,9 @@ gh attestation verify keyspan_<version>_linux_amd64.tar.gz \
 
 ```text
 keyspan scan [--name NAME] <path...>   populate the graph from GHA + k8s surfaces; a rescan replaces the path's rows
-keyspan ingest gitleaks <report.json>
-keyspan ingest trufflehog <report.json>
+keyspan ingest [--name NAME] gitleaks <report.json>
+keyspan ingest [--name NAME] trufflehog <report.json>
+keyspan forget <label...>              remove scanned folders or ingested reports, all or none
 keyspan recorrelate                    recompute correlation over the current graph
 keyspan list [--format human|json]     list every secret with its id and consumer count
 keyspan blast-radius <ref>             the headline query (name:<n> | fp:<h> | finding:<id> | id:<id>; name: and bare refs ignore case unless an exact match exists)

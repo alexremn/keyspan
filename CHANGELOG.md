@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `keyspan forget <label...>` removes scanned folders or ingested reports and
+  everything they stored, all or none. An unknown label exits 3 and lists the
+  known ones.
+- `ingest --name NAME` stores a report under a fixed name. A later report of the
+  same tool with that name replaces it, whatever its path, so fixed findings go
+  away. A name held by a scanned folder or by another tool's report is refused.
+
+### Security
+
+- Rows that a scan or an ingest removes are now overwritten in the database file.
+  Before, the names and locations of removed secrets, findings and consumers could
+  still be read from `keyspan.db`; secret values were never stored. An existing
+  file keeps what it holds until SQLite reuses the space: if you share it, delete
+  it and scan again.
+
 ## [1.3.0] - 2026-12-21
 
 ### Breaking
