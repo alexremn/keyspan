@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -177,6 +178,30 @@ type Source struct{ Key, Label string }
 // ErrLabelTaken reports that another source already holds a label.
 var ErrLabelTaken = errors.New("source label already taken")
 
+// ErrNoSource reports a label that no source holds.
+var ErrNoSource = errors.New("no such source")
+
+// Labels returns the label of every source, sorted.
+func (s *Store) Labels() ([]string, error) {
+	rows, err := s.db.Query("SELECT label FROM sources ORDER BY label")
+	if err != nil {
+		return nil, fmt.Errorf("query sources: %w", err)
+	}
+	defer rows.Close()
+	var labels []string
+	for rows.Next() {
+		var label string
+		if err := rows.Scan(&label); err != nil {
+			return nil, fmt.Errorf("scan source: %w", err)
+		}
+		labels = append(labels, label)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sources: %w", err)
+	}
+	return labels, nil
+}
+
 // SourceKey returns the key of the source labelled label, or "" if there is none.
 func (s *Store) SourceKey(label string) (string, error) {
 	var key string
@@ -217,6 +242,39 @@ func (s *Store) ReplaceSources(runID int64, rows []SourceRows, correlate func(*g
 			return 0, err
 		}
 	}
+	return recorrelateAndCommit(tx, runID, correlate)
+}
+
+// ForgetSources deletes the sources with the given labels and all their rows,
+// then recomputes the correlates edges as ReplaceSources does, all in one
+// transaction. If a label belongs to no source it returns ErrNoSource and
+// deletes nothing. It returns the number of correlates edges written.
+func (s *Store) ForgetSources(runID int64, labels []string, correlate func(*graph.Graph) []graph.Edge) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, label := range slices.Compact(slices.Sorted(slices.Values(labels))) {
+		var key string
+		err := tx.QueryRow("SELECT key FROM sources WHERE label = ?", label).Scan(&key)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("%w: %q", ErrNoSource, label)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("read source %q: %w", label, err)
+		}
+		if err := deleteSource(tx, key); err != nil {
+			return 0, err
+		}
+	}
+	return recorrelateAndCommit(tx, runID, correlate)
+}
+
+// recorrelateAndCommit replaces all correlates edges with correlate's result
+// over the graph tx has written, and commits tx.
+func recorrelateAndCommit(tx *sql.Tx, runID int64, correlate func(*graph.Graph) []graph.Edge) (int, error) {
 	g, err := loadGraph(tx)
 	if err != nil {
 		return 0, err

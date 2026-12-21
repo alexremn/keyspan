@@ -72,6 +72,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newIngestCmd())
 	root.AddCommand(newBlastRadiusCmd())
 	root.AddCommand(newScanCmd())
+	root.AddCommand(newForgetCmd())
 	root.AddCommand(newRecorrelateCmd())
 	root.AddCommand(newExportCmd())
 	root.AddCommand(newListCmd())

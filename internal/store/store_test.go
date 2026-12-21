@@ -683,3 +683,60 @@ func TestReplacedRowsLeaveNoTraceInTheFile(t *testing.T) {
 		}
 	}
 }
+
+func TestForgetSourcesRemovesOnlyThatSource(t *testing.T) {
+	// Arrange: both sources hold the shared node, and only B has its fingerprint.
+	s, runID := storeOpenRun(t)
+	shared, sharedFP := storeSecretNode("shared", ""), storeSecretNode("shared", "fp")
+	onlyA, onlyB, consumer := storeSecretNode("only-a", ""), storeSecretNode("only-b", ""), storeConsumerNode("job")
+	if _, err := s.ReplaceSources(runID, []SourceRows{
+		{Source: srcA, Nodes: []graph.Node{shared, onlyA, consumer}, Edges: []graph.Edge{storeRefEdge(consumer, onlyA)}},
+		{Source: srcB, Nodes: []graph.Node{sharedFP, onlyB}},
+	}, storeLinkSecrets); err != nil {
+		t.Fatalf("ReplaceSources: %v", err)
+	}
+
+	// Act: a label given twice is one source.
+	n, err := s.ForgetSources(runID, []string{srcA.Label, srcA.Label}, storeLinkSecrets)
+
+	// Assert
+	if err != nil || n != 1 {
+		t.Fatalf("ForgetSources = %d, %v; want 1 correlates edge", n, err)
+	}
+	nodes, edges := storeSnapshot(t, s)
+	got := map[string]string{}
+	for _, node := range nodes {
+		got[node.Name] = node.Fingerprint
+	}
+	if want := map[string]string{"shared": "fp", "only-b": ""}; !reflect.DeepEqual(got, want) {
+		t.Errorf("nodes = %v, want %v", got, want)
+	}
+	if len(edges) != 1 || edges[0].Type != graph.EdgeCorrelates {
+		t.Errorf("edges = %v, want only the link between shared and only-b", edges)
+	}
+	if labels, err := s.Labels(); err != nil || !reflect.DeepEqual(labels, []string{srcB.Label}) {
+		t.Errorf("Labels = %v, %v; want only %q", labels, err, srcB.Label)
+	}
+}
+
+func TestForgetSourcesUnknownLabelChangesNothing(t *testing.T) {
+	// Arrange
+	s, runID := storeOpenRun(t)
+	if _, err := s.ReplaceSources(runID, []SourceRows{{Source: srcA, Nodes: []graph.Node{
+		storeSecretNode("a", ""), storeSecretNode("b", ""),
+	}}}, storeLinkSecrets); err != nil {
+		t.Fatalf("ReplaceSources: %v", err)
+	}
+	nodes, edges := storeSnapshot(t, s)
+
+	// Act
+	_, err := s.ForgetSources(runID, []string{srcA.Label, "unknown"}, storeLinkSecrets)
+
+	// Assert
+	if !errors.Is(err, ErrNoSource) {
+		t.Fatalf("err = %v, want ErrNoSource", err)
+	}
+	if n, e := storeSnapshot(t, s); !reflect.DeepEqual(n, nodes) || !reflect.DeepEqual(e, edges) {
+		t.Errorf("the graph changed: %v %v", n, e)
+	}
+}
