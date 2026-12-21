@@ -110,20 +110,32 @@ if [ "$include_locations" = "true" ]; then
   loc_flag=(--include-locations)
 fi
 
+# GitHub refuses a comment over 65,536 characters; the rest is for the text
+# around the sections.
+max_sections=60000
 sections=""
-total=0
+consumers=""
+left="$(wc -w <<< "$ids")"
 for id in $ids; do
   rc=0
   json="$("$KEYSPAN_BIN" --db "$KEYSPAN_DB" --min-confidence "$KEYSPAN_MIN_CONFIDENCE" \
     blast-radius "id:$id" --format json "${loc_flag[@]}")" || rc=$?
   if [ "$rc" -eq 3 ]; then
+    left=$((left - 1))
     continue # not in the full DB: nothing to report
   elif [ "$rc" -ne 0 ]; then
     exit "$rc"
   fi
-  sections+="$(printf '%s' "$json" | render_secret)"$'\n\n'
-  total=$((total + $(printf '%s' "$json" | jq '.consumers | length')))
+  section="$(printf '%s' "$json" | render_secret)"$'\n\n'
+  if [ $((${#sections} + ${#section})) -gt "$max_sections" ]; then
+    sections+="_$left more secret(s) are not shown, as the report is too long. Run keyspan locally to see them._"$'\n\n'
+    break
+  fi
+  left=$((left - 1))
+  sections+="$section"
+  consumers+="$(printf '%s' "$json" | jq -r '.consumers[].node.id')"$'\n'
 done
+total="$(printf '%s' "$consumers" | sort -u | sed '/^$/d' | wc -l | tr -d ' ')"
 
 # --- markdown assembly ----------------------------------------------------
 md="$marker"$'\n'"## keyspan — secret blast radius"$'\n\n'
@@ -147,14 +159,16 @@ fi
 
 # --- post to GitHub ---------------------------------------------------------
 # post_comment updates this action's earlier comment on the PR, or creates one
-# when the PR touches a secret surface.
+# when the PR touches a secret surface. The report goes through a file, as an
+# argument has a size limit.
 post_comment() {
   local endpoint="repos/$GITHUB_REPOSITORY/issues/$KEYSPAN_PR_NUMBER/comments" ids
+  printf '%s' "$md" > "$work/comment.md"
   ids="$(gh api --paginate "$endpoint" --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")" || return 1
   if [ -n "$ids" ]; then
-    gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" -f body="$md" > /dev/null
+    gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" -F body="@$work/comment.md" > /dev/null
   elif [ -n "$sections" ]; then
-    gh api --method POST "$endpoint" -f body="$md" > /dev/null
+    gh api --method POST "$endpoint" -F body="@$work/comment.md" > /dev/null
   fi
 }
 
@@ -163,5 +177,5 @@ if [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${KEYSPAN_
   exit 0
 fi
 if ! post_comment; then
-  echo "::warning::keyspan could not post the PR comment. Pull requests from forks get a read-only token. The report is in the job summary."
+  echo "::warning::keyspan could not post the PR comment; the error is above. Pull requests from forks get a read-only token. The report is in the job summary."
 fi

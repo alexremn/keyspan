@@ -29,7 +29,7 @@ inputs:
     required: false
     default: ""
   reveal-names:
-    description: Show secret, consumer and owner names in the PR comment (masked by default).
+    description: Show secret, environment, consumer and owner names in the PR comment (masked by default).
     required: false
     default: "false"
   include-locations:

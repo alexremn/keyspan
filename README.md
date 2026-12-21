@@ -74,7 +74,7 @@ DATABASE_PASSWORD
 ```
 
 Each consumer reached through a correlation has a `linked by` line per hop,
-with each secret's surface, repository and namespace (or, for a finding, its
+with each secret's surface, repository and namespace or environment (or, for a finding, its
 tool) in parentheses, so the `[low 0.55]` above reads as "the workflow's
 `DATABASE_PASSWORD` has the same name as the Kubernetes Secret
 `database-password` in `prod`". Secrets are scoped by where
@@ -85,7 +85,9 @@ A secret read by a job with a GitHub `environment` belongs to that environment:
 rotating `DB_PASSWORD` in `staging` shows the `production` jobs that read the
 same name only as `[low 0.55]`, as a workflow does not show which of them share a
 value. When a name is used in several places, `blast-radius DB_PASSWORD` exits
-with code 2 and lists them; pick one with its `id:`.
+with code 2 and lists them; pick one with its `id:`. (A name written in exactly
+that case wins over other spellings.) An environment set by an expression is
+shown as `${{ inputs.env }} in deploy.yml`.
 
 `owners:` lists the teams, users or e-mails that the scanned repository's
 CODEOWNERS gives the consumer's file, and the consumer's Kubernetes namespace.
@@ -193,7 +195,7 @@ computed.
 | `db` | `${{ runner.temp }}/keyspan.db` | Graph DB path. |
 | `min-confidence` | `0.50` | Lowest correlation confidence to report. |
 | `report` | | A gitleaks JSON report to ingest first. |
-| `reveal-names` | `false` | Show secret, consumer and owner names. |
+| `reveal-names` | `false` | Show secret, environment, consumer and owner names. |
 | `include-locations` | `false` | Show the file (and line) of each reference. |
 
 The action scans your checkout under the repository's name

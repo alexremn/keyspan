@@ -4,6 +4,7 @@
 package action_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,11 +13,13 @@ import (
 )
 
 // fakeGH stands in for the gh CLI. Each call appends "CALL" and then its
-// arguments, one per line and cut at the first newline, to $FAKE_GH_LOG. A GET
+// arguments, one per line and cut at the first newline, to $FAKE_GH_LOG, then
+// the first line of a body given as a file. A GET
 // prints $FAKE_GH_COMMENTS through the --jq filter. FAKE_GH_EXIT makes every
 // call fail as a forbidden request would.
 const fakeGH = `#!/usr/bin/env bash
 { echo CALL; for a in "$@"; do printf '%s\n' "${a%%$'\n'*}"; done; } >> "$FAKE_GH_LOG"
+for a in "$@"; do case "$a" in body=@*) echo "body from file: $(head -n 1 "${a#body=@}")" >> "$FAKE_GH_LOG" ;; esac; done
 if [ -n "${FAKE_GH_EXIT:-}" ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit "$FAKE_GH_EXIT"; fi
 filter=""; method=GET; prev=""
 for a in "$@"; do
@@ -128,5 +131,38 @@ func TestEntrypointCommentWarnsWhenForbidden(t *testing.T) {
 	}
 	if strings.Contains(res.output+res.summary, ghToken) {
 		t.Errorf("the token reached the output or the summary")
+	}
+}
+
+// GitHub refuses a comment over 65,536 characters, so a pull request could
+// otherwise keep the report out of its own comments.
+func TestEntrypointCommentIsCutToWhatGitHubAccepts(t *testing.T) {
+	const secrets = 100
+	var refs strings.Builder
+	for i := range secrets {
+		fmt.Fprintf(&refs, "${{ secrets.A%d }}", i)
+	}
+	job := "  j: {environment: " + strings.Repeat("e", 900) + ", env: {X: \"" + refs.String() + "\"}}\n"
+	pr := newPR(t, nil, func(dir string) {
+		writeFile(t, dir, ".github/workflows/x.yml", "on: push\njobs:\n"+job)
+	})
+
+	res, calls := runWithFakeGH(t, pr, `[]`, map[string]string{"KEYSPAN_REVEAL_NAMES": "true"})
+
+	mustSucceed(t, res)
+	if n := len(res.summary); n > 65536 || n < 50000 {
+		t.Errorf("the report has %d bytes, want it full but under 65536", n)
+	}
+	shown := strings.Count(res.summary, "### Secret ")
+	if want := fmt.Sprintf("_%d more secret(s) are not shown", secrets-shown); !strings.Contains(res.summary, want) {
+		t.Errorf("report lacks %q; its end: %q", want, res.summary[max(0, len(res.summary)-300):])
+	}
+	if n := countCalls(calls, "POST", "repos/o/r/issues/7/comments", "body from file: "+res.summary[:len("<!-- keyspan -->")]); n != 1 {
+		t.Errorf("POSTs with the report in a file = %d, want 1", n)
+	}
+	for _, args := range calls {
+		if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "body=<!--") }) {
+			t.Error("the report is a command-line argument, which has a size limit")
+		}
 	}
 }

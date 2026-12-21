@@ -5,6 +5,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -432,10 +433,12 @@ jobs:
     environment:
       name: production
       url: https://x.example/?t=${{ github.sha }}
+    env: {P: "${{ secrets.JOB_PW }}"}
     steps: [{name: d, run: "x ${{ secrets.DB_PASSWORD }}"}]
 `})
 
 	want := []string{
+		"gha:.github/workflows/ci.yml#production -> JOB_PW@production",
 		"gha:.github/workflows/ci.yml#production.d -> DB_PASSWORD@production",
 		"gha:.github/workflows/ci.yml#staging.d -> DB_PASSWORD@staging",
 		"gha:.github/workflows/ci.yml#test.d -> DB_PASSWORD@",
@@ -490,7 +493,7 @@ jobs:
 }
 
 // One expression in one file has one value in a run, unless it reads a context
-// that differs per job.
+// that differs per job. Secrets that are kept apart also look different.
 func TestGHAScannerEnvironmentFromAnExpression(t *testing.T) {
 	job := func(name, expr string) string {
 		return "  " + name + ":\n    environment: ${{ " + expr + " }}\n    steps: [{run: \"x ${{ secrets.S }}\"}]\n"
@@ -503,7 +506,29 @@ func TestGHAScannerEnvironmentFromAnExpression(t *testing.T) {
 		{"same file", map[string]string{"one.yml": "jobs:\n" + job("a", "inputs.env") + job("b", "inputs.env")}, 1},
 		{"two files", map[string]string{"one.yml": "jobs:\n" + job("a", "inputs.env"), "two.yml": "jobs:\n" + job("a", "inputs.env")}, 2},
 		{"matrix", map[string]string{"one.yml": "jobs:\n" + job("m", "matrix.env") + job("n", "matrix.env")}, 2},
-		{"job name", map[string]string{"one.yml": "jobs:\n" + job("m", "github.job") + job("n", "github.job")}, 2},
+		{"a file name that looks like a key", map[string]string{
+			"a.yml":       "jobs:\n  j: {environment: \"b.yml#${{ inputs.e }}\", steps: [{run: \"${{ secrets.S }}\"}]}\n",
+			"a.yml#b.yml": "jobs:\n  j: {environment: \"${{ inputs.e }}\", steps: [{run: \"${{ secrets.S }}\"}]}\n",
+		}, 2},
+		{"case and spaces", map[string]string{"one.yml": "jobs:\n" + job("m", "inputs.env") + job("n", "  Inputs.ENV ")}, 1},
+	}
+	for expr, want := range map[string]int{
+		"strategy.job-index":               2,
+		"github.job":                       2,
+		"github['job']":                    2,
+		"toJSON(github)":                   2,
+		"github.ref_name":                  1,
+		"github . ref_name":                1,
+		"needs.setup-matrix.outputs.env":   1,
+		"inputs.strategy":                  1,
+		"inputs.env || 'matrix'":           1,
+		"inputs.x && 'a' || matrix['env']": 2,
+	} {
+		tests = append(tests, struct {
+			name  string
+			files map[string]string
+			want  int
+		}{expr, map[string]string{"one.yml": "jobs:\n" + job("m", expr) + job("n", expr)}, want})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -511,10 +536,18 @@ func TestGHAScannerEnvironmentFromAnExpression(t *testing.T) {
 			if got := len(ghaSecretIDs(nodes)); got != tt.want {
 				t.Errorf("%d secrets, want %d: %q", got, tt.want, ghaReads(nodes, edges))
 			}
+			shown := map[string]bool{}
 			for _, n := range nodes {
-				if n.Type == graph.NodeSecret && !strings.HasPrefix(n.Attrs["environment"], "${{ ") {
-					t.Errorf("environment = %q, want the expression as written", n.Attrs["environment"])
+				if n.Type != graph.NodeSecret {
+					continue
 				}
+				shown[n.Attrs["environment"]] = true
+				if !strings.Contains(n.Attrs["environment"], "${{ ") {
+					t.Errorf("environment = %q, want the expression in it", n.Attrs["environment"])
+				}
+			}
+			if len(shown) != tt.want {
+				t.Errorf("environments shown = %v, want %d different ones", shown, tt.want)
 			}
 		})
 	}
@@ -565,5 +598,61 @@ jobs:
 	}
 	if e.Provenance.RuleID != "gha-env-indirection" {
 		t.Errorf("rule = %q, want gha-env-indirection", e.Provenance.RuleID)
+	}
+}
+
+// GitHub makes GITHUB_TOKEN itself, and no environment can define a name that
+// starts with GITHUB_.
+func TestGHAScannerGitHubTokenHasNoEnvironment(t *testing.T) {
+	nodes, _, _ := ghaScanFiles(t, map[string]string{"ci.yml": `
+jobs:
+  plain: {steps: [{run: "x ${{ secrets.GITHUB_TOKEN }}"}]}
+  production: {environment: production, steps: [{run: "x ${{ secrets.github_token }}"}]}
+`})
+	want := []string{graph.NodeID(graph.NodeSecret, "gha:r/github_token")}
+	if got := ghaSecretIDs(nodes); !slices.Equal(got, want) {
+		t.Errorf("secret IDs = %v, want one GITHUB_TOKEN without an environment", got)
+	}
+}
+
+// GitHub allows 255 characters in a name. The text goes on every secret, so a
+// huge one would fill the memory and the database.
+func TestGHAScannerSkipsAnOverlongEnvironment(t *testing.T) {
+	for length, want := range map[int]int{maxEnvironmentLen: 1, maxEnvironmentLen + 1: 0} {
+		nodes, edges, warnings := ghaScanFiles(t, map[string]string{"ci.yml": `
+env: {T: "${{ secrets.S }}"}
+jobs:
+  j: {environment: ` + strings.Repeat("e", length) + `, steps: [{run: "x ${{ env.T }}"}]}
+  k: {environment: ` + strings.Repeat("e", length) + `, steps: []}
+`})
+		if got := len(ghaSecretIDs(nodes)); got != want {
+			t.Errorf("%d characters: %d secrets, want %d: %.200q", length, got, want, ghaReads(nodes, edges))
+		}
+		wantWarnings := []string{}
+		if want == 0 {
+			wantWarnings = []string{
+				".github/workflows/ci.yml: a job's environment name is too long; its secrets are ignored",
+			}
+		}
+		if !slices.Equal(warnings, wantWarnings) {
+			t.Errorf("%d characters: warnings = %q, want %q", length, warnings, wantWarnings)
+		}
+	}
+}
+
+// A small file can multiply its workflow-level secrets by its environments.
+func TestGHAScannerLimitsTheNumberOfReferences(t *testing.T) {
+	const n = 250 // n*n is over the limit
+	var refs, jobs strings.Builder
+	for i := range n {
+		fmt.Fprintf(&refs, "${{ secrets.A%d }}", i)
+		fmt.Fprintf(&jobs, "  j%d: {environment: e%d}\n", i, i)
+	}
+	_, edges, warnings := ghaScanFiles(t, map[string]string{"ci.yml": "env: {X: \"" + refs.String() + "\"}\njobs:\n" + jobs.String()})
+	if len(edges) != maxGHAReferences {
+		t.Errorf("%d references, want the limit of %d", len(edges), maxGHAReferences)
+	}
+	if want := []string{".github/workflows: over 50000 secret references; the rest are ignored"}; !slices.Equal(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
 	}
 }

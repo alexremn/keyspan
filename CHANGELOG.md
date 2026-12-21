@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environments of a repository shared one node at 1.00, so rotating the staging
   value looked certain to break production.
 - `blast-radius <name>` exits with code 2 and lists the candidates when the name
-  is read in more than one environment, or both with and without one. Pick one
-  with `id:<id>`.
+  is read in more than one environment, or both with and without one, unless only
+  one is written in exactly that case. Pick one with `id:<id>`.
 
 ### Added
 
@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Node names in the HTML report are readable: they were white on a white page.
+- The total in the GitHub Action's comment counts a consumer once, not once per
+  secret it is listed under.
+- A report too long for a GitHub comment is cut, and says how many secrets are
+  not shown. Before, no comment was posted.
+- A scan stops at 50,000 references to GitHub secrets, with a warning, so a small
+  hostile workflow cannot fill the memory and the disk.
 
 ## [1.2.0] - 2026-12-21
 

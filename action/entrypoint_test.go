@@ -438,3 +438,33 @@ func TestEntrypointHeadingNamesTheEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestEntrypointHeadingKeepsAHostileEnvironmentInItsCodeSpan(t *testing.T) {
+	pr := newPR(t, nil, func(dir string) {
+		writeFile(t, dir, ".github/workflows/x.yml",
+			"on: push\njobs:\n  j:\n    environment: \"a`|\\n# @org/team\"\n    steps: [{run: \"x ${{ secrets.S }}\"}]\n")
+	})
+	res := runEntrypoint(t, pr, map[string]string{"KEYSPAN_REVEAL_NAMES": "true"})
+
+	mustSucceed(t, res)
+	if want := "### Secret `S` (environment `a# @org/team`) — 1 consumer(s)\n"; !strings.Contains(res.summary, want) {
+		t.Errorf("report lacks the heading %q:\n%s", want, res.summary)
+	}
+}
+
+func TestEntrypointCountsAConsumerOnceAcrossSecrets(t *testing.T) {
+	pr := newPR(t, nil, func(dir string) {
+		writeFile(t, dir, ".github/workflows/x.yml", `on: push
+jobs:
+  test: {steps: [{run: "x ${{ secrets.S }}"}]}
+  staging: {environment: staging, steps: [{run: "x ${{ secrets.S }}"}]}
+  production: {environment: production, steps: [{run: "x ${{ secrets.S }}"}]}
+`)
+	})
+	res := runEntrypoint(t, pr, nil)
+
+	mustSucceed(t, res)
+	if want := "_Total consumers across touched secrets: 3_"; !strings.Contains(res.summary, want) {
+		t.Errorf("report lacks %q:\n%s", want, res.summary)
+	}
+}

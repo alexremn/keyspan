@@ -499,3 +499,23 @@ func TestEnvironmentsAreToldApart(t *testing.T) {
 		}
 	}
 }
+
+// Without its id, each candidate still says which one it is.
+func TestCandidatesWithTheSameExpressionLookDifferent(t *testing.T) {
+	resetFlags(t)
+	const job = ": {environment: \"${{ inputs.env }}\", steps: [{run: \"x ${{ secrets.DB_PASSWORD }}\"}]}\n"
+	db := scopeDB(t, scopeRepo(t, "app", map[string]string{
+		".github/workflows/api.yml": "jobs:\n  deploy" + job,
+		".github/workflows/web.yml": "jobs:\n  deploy" + job,
+	}))
+
+	out, err := runCLI("--db", db, "blast-radius", "DB_PASSWORD")
+	if got := exitCodeFor(err); got != exitUsage {
+		t.Errorf("exit code = %d (%v), want %d", got, err, exitUsage)
+	}
+	for _, scope := range []string{`gha app/"${{ inputs.env }} in api.yml"`, `gha app/"${{ inputs.env }} in web.yml"`} {
+		if !strings.Contains(out, "DB_PASSWORD  "+scope+"\n") {
+			t.Errorf("no candidate in %q:\n%s", scope, out)
+		}
+	}
+}
