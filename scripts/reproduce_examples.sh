@@ -29,6 +29,7 @@ got_html="$work/blast-radius.html"
 # Finding IDs are salted per database, so outputs are compared after replacing
 # every 32-hex ID by ID<n>, numbered in order of first appearance. The HTML's
 # base64 payload is decoded first so the IDs inside it are compared too.
+command -v python3 >/dev/null || { echo "reproduce_examples: python3 is required" >&2; exit 1; }
 normalize() {
   python3 - "$1" <<'PY'
 import base64, re, sys
@@ -50,7 +51,9 @@ for pair in "examples/outputs/blast-radius.txt:$got_txt" \
             "examples/outputs/blast-radius.html:$got_html"; do
   committed="${pair%%:*}"
   produced="${pair##*:}"
-  if ! diff -u <(normalize "$committed") <(normalize "$produced"); then
+  normalize "$committed" > "$work/committed.norm"
+  normalize "$produced" > "$work/produced.norm"
+  if ! diff -u "$work/committed.norm" "$work/produced.norm"; then
     echo "MISMATCH: $committed differs from freshly produced output" >&2
     fail=1
   fi
