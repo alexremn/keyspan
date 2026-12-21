@@ -54,6 +54,17 @@ func TestRenderHTMLEmbedsCytoscapeAndBase64Data(t *testing.T) {
 	}
 }
 
+// The page builds its graph in the browser, so this pins the script, not a payload.
+func TestRenderHTMLConnectsConsumersToOwners(t *testing.T) {
+	var buf bytes.Buffer
+	if err := (htmlRenderer{}).Render(&buf, renderTestFixtureResult(), Options{}); err != nil {
+		t.Fatalf("Render returned error: %v", err)
+	}
+	if !strings.Contains(buf.String(), "source: c.node.id, target: o.id, etype: 'owned_by'") {
+		t.Errorf("the page does not draw an edge from a consumer to its owner")
+	}
+}
+
 func TestRenderHTMLScriptBreakoutIsNeutralized(t *testing.T) {
 	res := renderTestFixtureResult()
 	// Malicious node name attempting to break out of the script context.

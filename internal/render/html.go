@@ -59,7 +59,10 @@ var htmlTemplate = template.Must(template.New("keyspan").Parse(`<!DOCTYPE html>
   (data.cluster||[]).forEach(pushNode);
   (data.consumers||[]).forEach(function(c){
     pushNode(c.node);
-    (c.owners||[]).forEach(pushNode);
+    (c.owners||[]).forEach(function(o){
+      pushNode(o);
+      elements.push({ data: { id: c.node.id + '>' + o.id, source: c.node.id, target: o.id, etype: 'owned_by', label: 'owned by' } });
+    });
     (c.chain||[]).forEach(function(e){
       var label = e.confidence.toFixed(2);
       if (e.type === 'correlates') { label = e.provenance.rule_id + ' ' + label; }
@@ -78,7 +81,8 @@ var htmlTemplate = template.Must(template.New("keyspan").Parse(`<!DOCTYPE html>
       { selector: 'node[ntype = "owner"]',    style: { 'background-color': '#2ecc71' } },
       { selector: 'node[ntype = "finding"]',  style: { 'background-color': '#f39c12' } },
       { selector: 'edge', style: { 'label':'data(label)','width':1,'line-color':'#95a5a6','target-arrow-color':'#95a5a6','target-arrow-shape':'triangle','curve-style':'bezier','font-size':'9px' } },
-      { selector: 'edge[etype = "correlates"]', style: { 'line-style':'dashed','target-arrow-shape':'none' } }
+      { selector: 'edge[etype = "correlates"]', style: { 'line-style':'dashed','target-arrow-shape':'none' } },
+      { selector: 'edge[etype = "owned_by"]', style: { 'line-style':'dotted' } }
     ],
     layout: { name: 'breadthfirst', directed: true }
   });
