@@ -67,3 +67,32 @@ func TestUsesAllSecrets(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvRefs(t *testing.T) {
+	env := map[string][]string{"TOK": {"MY_TOK"}, "MY-KEY": {"OTHER"}}
+	tests := []struct {
+		name string
+		step map[string]any
+		want []string
+	}{
+		{"alone", map[string]any{"run": "x ${{ env.TOK }}"}, []string{"MY_TOK"}},
+		{"with a fallback", map[string]any{"run": "x ${{ env.TOK || 'none' }}"}, []string{"MY_TOK"}},
+		{"in a function", map[string]any{"with": map[string]any{"t": "${{ format('{0}', env.TOK) }}"}}, []string{"MY_TOK"}},
+		{"by index", map[string]any{"run": "x ${{ env['MY-KEY'] }}"}, []string{"OTHER"}},
+		{"condition without braces", map[string]any{"if": "env.TOK != ''"}, []string{"MY_TOK"}},
+		{"condition with braces", map[string]any{"if": "${{ env.TOK != '' }}"}, []string{"MY_TOK"}},
+		{"context in capitals", map[string]any{"run": "x ${{ ENV.TOK }}"}, []string{"MY_TOK"}},
+		{"many times", map[string]any{"run": "${{ env.TOK }} ${{ env.TOK && env.MY-KEY }}"}, []string{"MY_TOK", "OTHER"}},
+		{"inside a literal", map[string]any{"run": "x ${{ 'env.TOK' }}"}, []string{}},
+		{"text outside an expression", map[string]any{"run": "echo env.TOK"}, []string{}},
+		{"another context", map[string]any{"run": "x ${{ steps.env.TOK }} ${{ matrix.env.TOK }}"}, []string{}},
+		{"names differ in case", map[string]any{"run": "x ${{ env.tok }}"}, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := envRefs(tt.step, env); !slices.Equal(got, tt.want) {
+				t.Errorf("envRefs = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
