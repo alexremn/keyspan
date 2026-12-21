@@ -199,6 +199,66 @@ func TestEntrypoint72RevealNamesShowsNamesWhenOptedIn(t *testing.T) {
 	}
 }
 
+// prWithOwners is prWithWorkflow in a repo whose base commit has CODEOWNERS.
+func prWithOwners(t *testing.T) prRepo {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "changed", "deploy.yml"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	return newPR(t, func(dir string) {
+		writeFile(t, dir, ".github/CODEOWNERS", "* @o/platform @sam\n")
+	}, func(dir string) {
+		writeFile(t, dir, ".github/workflows/deploy.yml", string(raw))
+	})
+}
+
+func TestEntrypointRevealNamesShowsOwners(t *testing.T) {
+	// Each owner is in its own code span, so the comment mentions nobody.
+	tests := []struct {
+		name string
+		pr   prRepo
+		want string
+	}{
+		{"with CODEOWNERS", prWithOwners(t), " | `@o/platform`, `@sam` |\n"},
+		{"without CODEOWNERS", prWithWorkflow(t), " | - |\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := runEntrypoint(t, tt.pr, map[string]string{"KEYSPAN_REVEAL_NAMES": "true"})
+
+			mustSucceed(t, res)
+			for _, want := range []string{"| Consumer | Band | Name | Owners |\n", tt.want} {
+				if !strings.Contains(res.summary, want) {
+					t.Errorf("report lacks %q:\n%s", want, res.summary)
+				}
+			}
+		})
+	}
+}
+
+func TestEntrypointHidesOwnersUnlessNamesAreRevealed(t *testing.T) {
+	pr := prWithOwners(t)
+	for name, env := range map[string]map[string]string{
+		"default":     nil,
+		"public repo": {"KEYSPAN_REVEAL_NAMES": "true", "KEYSPAN_IS_PRIVATE": "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := runEntrypoint(t, pr, env)
+
+			mustSucceed(t, res)
+			if !strings.Contains(res.summary, "1 consumer(s)") {
+				t.Fatalf("report has no consumer:\n%s", res.summary)
+			}
+			for _, leak := range []string{"Owners", "@o/platform", "@sam"} {
+				if strings.Contains(res.summary, leak) {
+					t.Errorf("report shows %q:\n%s", leak, res.summary)
+				}
+			}
+		})
+	}
+}
+
 func TestEntrypoint72IncludeLocationsShowsLocationsWhenOptedIn(t *testing.T) {
 	res := runEntrypoint(t, prWithWorkflow(t), map[string]string{
 		"KEYSPAN_REVEAL_NAMES":      "true",
