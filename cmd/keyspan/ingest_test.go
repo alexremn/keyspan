@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -85,5 +86,64 @@ func TestCmdIngestSameReportReplacesItsFindings(t *testing.T) {
 	}
 	if err := scanInto(t, dbPath, "blast-radius", "name:rule-kept"); err != nil {
 		t.Errorf("blast-radius rule-kept: %v", err)
+	}
+}
+
+func TestIngestNameReplacesTheReportOfAnotherPath(t *testing.T) {
+	resetFlags(t)
+	db := filepath.Join(t.TempDir(), "k.db")
+	mustCLI(t, db, "ingest", "gitleaks", "--name", "ci", writeReport(t, forgetReport))
+	if out := mustCLI(t, db, "list"); !strings.Contains(out, "DEPLOY_TOKEN") {
+		t.Fatalf("the first report's finding is missing:\n%s", out)
+	}
+
+	second := writeReport(t, "[]")
+	mustCLI(t, db, "ingest", "gitleaks", "--name", "ci", second)
+
+	if out := mustCLI(t, db, "list"); strings.Contains(out, "DEPLOY_TOKEN") {
+		t.Errorf("the fixed finding is still listed:\n%s", out)
+	}
+	if got, want := sourceKey(t, db, "ci"), "ingest:gitleaks:"+second; got != want {
+		t.Errorf("source of ci = %q, want %q", got, want)
+	}
+}
+
+func TestIngestNameRefusesATakenName(t *testing.T) {
+	// Arrange: a folder named app, and a trufflehog report named secrets.
+	resetFlags(t)
+	db := filepath.Join(t.TempDir(), "k.db")
+	mustCLI(t, db, "scan", "--name", "app", writeScanFixtureRepo(t))
+	mustCLI(t, db, "ingest", "trufflehog", "--name", "secrets", "../../internal/scan/testdata/trufflehog/basic.jsonl")
+	before, runs := mustCLI(t, db, "list"), runCount(t, db)
+
+	for _, name := range []string{"app", "secrets"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := runCLI("--db", db, "ingest", "gitleaks", "--name", name, writeReport(t, forgetReport))
+
+			if exitCodeFor(err) != exitUsage {
+				t.Errorf("err = %v, want exit %d", err, exitUsage)
+			}
+			if after := mustCLI(t, db, "list"); after != before {
+				t.Errorf("list changed:\n%s\nwant:\n%s", after, before)
+			}
+			if n := runCount(t, db); n != runs {
+				t.Errorf("runs = %d, want %d", n, runs)
+			}
+		})
+	}
+}
+
+// Without --name a report is known by its path, also one that had a name before.
+func TestIngestWithoutNameKeepsReportsApart(t *testing.T) {
+	resetFlags(t)
+	db := filepath.Join(t.TempDir(), "k.db")
+	first := writeReport(t, forgetReport)
+	mustCLI(t, db, "ingest", "gitleaks", first)
+	mustCLI(t, db, "ingest", "gitleaks", writeReport(t, "[]"))
+	if out := mustCLI(t, db, "list"); !strings.Contains(out, "DEPLOY_TOKEN") {
+		t.Errorf("another report's findings were removed:\n%s", out)
+	}
+	if key := "ingest:gitleaks:" + first; sourceKey(t, db, key) != key {
+		t.Errorf("no source is labelled %q", key)
 	}
 }
