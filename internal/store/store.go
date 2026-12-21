@@ -23,7 +23,7 @@ import (
 var schemaSQL string
 
 // schemaVersion is the expected PRAGMA user_version for this build.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // saltBytes is the length of the per-DB HMAC salt (256-bit).
 const saltBytes = 32

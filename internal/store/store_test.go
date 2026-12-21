@@ -495,24 +495,28 @@ func TestReplaceSourcesKeepsASourceThatNoLongerHoldsTheLabel(t *testing.T) {
 	}
 }
 
-func TestStoreRejectsVersionOneDatabase(t *testing.T) {
-	// Arrange: a DB written by a build with schema version 1.
-	path := storeTempDB(t)
-	db, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatalf("raw open: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA user_version = 1"); err != nil {
-		t.Fatalf("set version: %v", err)
-	}
-	db.Close()
+func TestOpenRefusesOlderSchema(t *testing.T) {
+	for _, version := range []string{"1", "2"} {
+		t.Run(version, func(t *testing.T) {
+			// Arrange: a DB written by a build with an older schema version.
+			path := storeTempDB(t)
+			db, err := sql.Open("sqlite", "file:"+path)
+			if err != nil {
+				t.Fatalf("raw open: %v", err)
+			}
+			if _, err := db.Exec("PRAGMA user_version = " + version); err != nil {
+				t.Fatalf("set version: %v", err)
+			}
+			db.Close()
 
-	// Act
-	_, err = Open(path)
+			// Act
+			_, err = Open(path)
 
-	// Assert
-	if err == nil || !strings.Contains(err.Error(), "delete the DB file") {
-		t.Fatalf("err = %v, want it to say to delete the DB file", err)
+			// Assert
+			if err == nil || !strings.Contains(err.Error(), "delete the DB file") {
+				t.Fatalf("err = %v, want it to say to delete the DB file", err)
+			}
+		})
 	}
 }
 

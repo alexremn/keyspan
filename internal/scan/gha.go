@@ -136,15 +136,17 @@ func (s *ghaScanner) scanWorkflowFile(
 		s.opts.warn(relpath, "uses the whole secrets context")
 	}
 
+	jobs := asMap(wf["jobs"])
 	if refs := secretRefs(without(wf, "on", "jobs")); len(refs) > 0 {
 		consumerID := s.addConsumer(relpath, map[string]string{"file": relpath}, addNode)
-		for _, secretName := range refs {
-			s.emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
+		for _, environment := range workflowEnvironments(relpath, jobs) {
+			for _, secretName := range refs {
+				s.emitSecretReference(consumerID, secretName, environment, relpath, ghaReferenceRuleID, addNode, addEdge)
+			}
 		}
 	}
 
 	wfEnv := envSecrets(wf["env"])
-	jobs := asMap(wf["jobs"])
 	for _, jobName := range sortedKeys(jobs) {
 		s.scanJob(relpath, jobName, asMap(jobs[jobName]), wfEnv, addNode, addEdge)
 	}
@@ -163,10 +165,11 @@ func (s *ghaScanner) scanJob(
 	}
 
 	jobRef := relpath + "#" + jobName
+	environment := jobEnvironment(relpath, jobName, job)
 	if refs := secretRefs(without(job, "steps")); len(refs) > 0 {
 		consumerID := s.addConsumer(jobRef, map[string]string{"file": relpath, "job": jobName}, addNode)
 		for _, secretName := range refs {
-			s.emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
+			s.emitSecretReference(consumerID, secretName, environment, relpath, ghaReferenceRuleID, addNode, addEdge)
 		}
 	}
 
@@ -181,12 +184,61 @@ func (s *ghaScanner) scanJob(
 		// Indirect references go first: both rules give the same edge ID and the
 		// first one wins, so a secret read through env.KEY keeps that evidence.
 		for _, secretName := range envRefs(step, mergeEnv(jobEnv, envSecrets(step["env"]))) {
-			s.emitSecretReference(consumerID, secretName, relpath, ghaEnvIndirectRuleID, addNode, addEdge)
+			s.emitSecretReference(consumerID, secretName, environment, relpath, ghaEnvIndirectRuleID, addNode, addEdge)
 		}
 		for _, secretName := range secretRefs(step) {
-			s.emitSecretReference(consumerID, secretName, relpath, ghaReferenceRuleID, addNode, addEdge)
+			s.emitSecretReference(consumerID, secretName, environment, relpath, ghaReferenceRuleID, addNode, addEdge)
 		}
 	}
+}
+
+// ghaEnvironment is the GitHub environment a job runs in; the zero value is none.
+type ghaEnvironment struct {
+	key  string // what tells it from the repo's other environments, unescaped
+	name string // the name or expression as written
+}
+
+// jobEnvironment returns the job's environment. GitHub ignores the case of a
+// name. An expression has one value per file in a run, or one per job when it
+// reads a context that differs per job; two files are never assumed to agree.
+func jobEnvironment(relpath, jobName string, job map[string]any) ghaEnvironment {
+	value := job["environment"]
+	if m := asMap(value); m != nil {
+		value = m["name"]
+	}
+	name, _ := value.(string)
+	name = strings.TrimSpace(name)
+	if !strings.Contains(name, "${{") {
+		return ghaEnvironment{key: normalize.IdentityName(name), name: name}
+	}
+	key := relpath + "#" + name
+	if perJobRe.MatchString(name) {
+		key += "#" + jobName
+	}
+	return ghaEnvironment{key: key, name: name}
+}
+
+// workflowEnvironments returns the distinct environments a workflow-level env is
+// evaluated in: the runner does it in each job, with that job's secrets. A job
+// that calls a reusable workflow has no env; with no other job, the result is
+// the zero environment.
+func workflowEnvironments(relpath string, jobs map[string]any) []ghaEnvironment {
+	var out []ghaEnvironment
+	seen := map[string]bool{}
+	for _, jobName := range sortedKeys(jobs) {
+		job := asMap(jobs[jobName])
+		if job["uses"] != nil {
+			continue
+		}
+		if e := jobEnvironment(relpath, jobName, job); !seen[e.key] {
+			seen[e.key] = true
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		return []ghaEnvironment{{}}
+	}
+	return out
 }
 
 // decodeWorkflow decodes a workflow with every scalar kept as written, so a step
@@ -236,19 +288,24 @@ func (s *ghaScanner) addConsumer(ref string, attrs map[string]string, addNode fu
 	return id
 }
 
-// emitSecretReference adds the repo's GitHub secret and an edge to it from the consumer.
+// emitSecretReference adds the GitHub secret and an edge to it from the
+// consumer. A secret read in an environment is a node of its own: the workflow
+// does not show whether the environment or the repo defines it.
 func (s *ghaScanner) emitSecretReference(
-	consumerID, secretRawName, relpath, ruleID string,
+	consumerID, secretRawName string,
+	environment ghaEnvironment,
+	relpath, ruleID string,
 	addNode func(graph.Node),
 	addEdge func(graph.Edge),
 ) {
-	secretID := graph.NodeID(graph.NodeSecret, "gha:"+keyPart(s.opts.Repo)+"/"+keyPart(normalize.IdentityName(secretRawName)))
-	addNode(graph.Node{
-		ID:    secretID,
-		Type:  graph.NodeSecret,
-		Name:  secretRawName,
-		Attrs: map[string]string{"repo": s.opts.Repo, "surface": ghaSurface},
-	})
+	scope := "gha:" + keyPart(s.opts.Repo) + "/"
+	attrs := map[string]string{"repo": s.opts.Repo, "surface": ghaSurface}
+	if environment.key != "" {
+		scope += keyPart(environment.key) + "/"
+		attrs["environment"] = environment.name
+	}
+	secretID := graph.NodeID(graph.NodeSecret, scope+keyPart(normalize.IdentityName(secretRawName)))
+	addNode(graph.Node{ID: secretID, Type: graph.NodeSecret, Name: secretRawName, Attrs: attrs})
 	edgeID := graph.EdgeID(consumerID, secretID, graph.EdgeReferences)
 	var evidence string
 	if ruleID == ghaEnvIndirectRuleID {

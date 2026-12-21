@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/alexremn/keyspan/internal/graph"
@@ -391,5 +392,178 @@ func TestGHAScannerToleratesOddShapes(t *testing.T) {
 	}
 	if want := []string{".github/workflows/c-anchor.yml: not valid YAML"}; !slices.Equal(warnings, want) {
 		t.Errorf("warnings = %q, want %q", warnings, want)
+	}
+}
+
+// ghaReads returns one sorted "<consumer> -> <secret>@<environment>" per
+// references edge.
+func ghaReads(nodes []graph.Node, edges []graph.Edge) []string {
+	var out []string
+	for _, e := range edges {
+		consumer, _ := ghaNodeByID(nodes, e.Src)
+		secret, _ := ghaNodeByID(nodes, e.Dst)
+		out = append(out, consumer.Name+" -> "+secret.Name+"@"+secret.Attrs["environment"])
+	}
+	slices.Sort(out)
+	return out
+}
+
+func ghaSecretIDs(nodes []graph.Node) []string {
+	var ids []string
+	for _, n := range nodes {
+		if n.Type == graph.NodeSecret {
+			ids = append(ids, n.ID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestGHAScannerKeepsEnvironmentsApart(t *testing.T) {
+	nodes, edges, warnings := ghaScanFiles(t, map[string]string{"ci.yml": `
+on: push
+jobs:
+  test:
+    steps: [{name: d, run: "x ${{ secrets.DB_PASSWORD }}"}]
+  staging:
+    environment: staging
+    steps: [{name: d, run: "x ${{ secrets.DB_PASSWORD }}"}]
+  production:
+    environment:
+      name: production
+      url: https://x.example/?t=${{ github.sha }}
+    steps: [{name: d, run: "x ${{ secrets.DB_PASSWORD }}"}]
+`})
+
+	want := []string{
+		"gha:.github/workflows/ci.yml#production.d -> DB_PASSWORD@production",
+		"gha:.github/workflows/ci.yml#staging.d -> DB_PASSWORD@staging",
+		"gha:.github/workflows/ci.yml#test.d -> DB_PASSWORD@",
+	}
+	if got := ghaReads(nodes, edges); !slices.Equal(got, want) {
+		t.Errorf("reads = %q, want %q", got, want)
+	}
+	for _, key := range []string{"gha:r/db_password", "gha:r/staging/db_password", "gha:r/production/db_password"} {
+		if _, ok := ghaNodeByID(nodes, graph.NodeID(graph.NodeSecret, key)); !ok {
+			t.Errorf("no secret with the key %q", key)
+		}
+	}
+	for _, n := range nodes {
+		for k, v := range n.Attrs {
+			if strings.Contains(v, "x.example") {
+				t.Errorf("attribute %s of %s holds the environment's url: %q", k, n.Name, v)
+			}
+		}
+	}
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+}
+
+func TestGHAScannerEnvironmentShapes(t *testing.T) {
+	tests := []struct{ environment, key string }{
+		{"Production", "gha:r/production/s"},
+		{"' production '", "gha:r/production/s"},
+		{"{name: production}", "gha:r/production/s"},
+		{"a/b#c", "gha:r/a%2Fb%23c/s"},
+		{"3.10", "gha:r/3.10/s"},
+		{"''", "gha:r/s"},
+		{"~", "gha:r/s"},
+		{"[a]", "gha:r/s"},
+		{"{url: x}", "gha:r/s"},
+		{"{name: [a]}", "gha:r/s"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.environment, func(t *testing.T) {
+			nodes, _, _ := ghaScanFiles(t, map[string]string{"ci.yml": `
+jobs:
+  j:
+    environment: ` + tt.environment + `
+    steps: [{run: "x ${{ secrets.S }}"}]
+`})
+			want := []string{graph.NodeID(graph.NodeSecret, tt.key)}
+			if got := ghaSecretIDs(nodes); !slices.Equal(got, want) {
+				t.Errorf("secret IDs = %v, want the ID of %q", got, tt.key)
+			}
+		})
+	}
+}
+
+// One expression in one file has one value in a run, unless it reads a context
+// that differs per job.
+func TestGHAScannerEnvironmentFromAnExpression(t *testing.T) {
+	job := func(name, expr string) string {
+		return "  " + name + ":\n    environment: ${{ " + expr + " }}\n    steps: [{run: \"x ${{ secrets.S }}\"}]\n"
+	}
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  int
+	}{
+		{"same file", map[string]string{"one.yml": "jobs:\n" + job("a", "inputs.env") + job("b", "inputs.env")}, 1},
+		{"two files", map[string]string{"one.yml": "jobs:\n" + job("a", "inputs.env"), "two.yml": "jobs:\n" + job("a", "inputs.env")}, 2},
+		{"matrix", map[string]string{"one.yml": "jobs:\n" + job("m", "matrix.env") + job("n", "matrix.env")}, 2},
+		{"job name", map[string]string{"one.yml": "jobs:\n" + job("m", "github.job") + job("n", "github.job")}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			nodes, edges, _ := ghaScanFiles(t, tt.files)
+			if got := len(ghaSecretIDs(nodes)); got != tt.want {
+				t.Errorf("%d secrets, want %d: %q", got, tt.want, ghaReads(nodes, edges))
+			}
+			for _, n := range nodes {
+				if n.Type == graph.NodeSecret && !strings.HasPrefix(n.Attrs["environment"], "${{ ") {
+					t.Errorf("environment = %q, want the expression as written", n.Attrs["environment"])
+				}
+			}
+		})
+	}
+}
+
+// The runner evaluates a workflow-level env in each job, with that job's
+// secrets. A job that calls a reusable workflow has no env.
+func TestGHAScannerWorkflowEnvIsReadInEachJobsEnvironment(t *testing.T) {
+	const (
+		head       = "env: {T: \"${{ secrets.S }}\"}\njobs:\n"
+		production = "  production: {environment: production, steps: []}\n"
+		plain      = "  plain: {steps: []}\n"
+		call       = "  call: {uses: ./.github/workflows/x.yml}\n"
+		file       = "gha:.github/workflows/ci.yml -> S@"
+	)
+	tests := []struct {
+		name, jobs string
+		want       []string
+	}{
+		{"environment and call", production + call, []string{file + "production"}},
+		{"environment, call and plain", production + call + plain, []string{file, file + "production"}},
+		{"call only", call, []string{file}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			nodes, edges, _ := ghaScanFiles(t, map[string]string{"ci.yml": head + tt.jobs})
+			if got := ghaReads(nodes, edges); !slices.Equal(got, tt.want) {
+				t.Errorf("reads = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGHAScannerEnvIndirectionUsesTheJobsEnvironment(t *testing.T) {
+	nodes, edges, _ := ghaScanFiles(t, map[string]string{"ci.yml": `
+env: {T: "${{ secrets.S }}"}
+jobs:
+  production:
+    environment: production
+    steps: [{run: "x ${{ env.T }}"}]
+`})
+
+	consumer := graph.NodeID(graph.NodeConsumer, "gha:r/.github/workflows/ci.yml#production.step0")
+	secret := graph.NodeID(graph.NodeSecret, "gha:r/production/s")
+	e, ok := ghaFindEdge(edges, consumer, secret, graph.EdgeReferences)
+	if !ok {
+		t.Fatalf("no edge from the step to production's S: %q", ghaReads(nodes, edges))
+	}
+	if e.Provenance.RuleID != "gha-env-indirection" {
+		t.Errorf("rule = %q, want gha-env-indirection", e.Provenance.RuleID)
 	}
 }
