@@ -382,3 +382,30 @@ func TestListQuotesNamesWithControlCharacters(t *testing.T) {
 		t.Errorf("list = %q, err = %v; want a row ending %q", out, err, want)
 	}
 }
+
+func TestSlashInLabelOrNamespaceDoesNotJoinTwoSources(t *testing.T) {
+	// Arrange: label acme + namespace prod/default reads like label acme/prod
+	// + namespace default when the parts are joined with "/".
+	db := filepath.Join(t.TempDir(), "keyspan.db")
+	a := scopeRepo(t, "a", map[string]string{"k8s/a.yaml": deploymentIn("prod/default", "db")})
+	b := scopeRepo(t, "b", map[string]string{"k8s/b.yaml": deploymentIn("default", "db")})
+	for _, args := range [][]string{{"--name", "acme", a}, {"--name", "acme/prod", b}} {
+		if err := scanInto(t, db, append([]string{"scan"}, args...)...); err != nil {
+			t.Fatalf("scan %v: %v", args, err)
+		}
+	}
+
+	// Act
+	secrets := scopeSecrets(t, db, "db")
+
+	// Assert
+	if len(secrets) != 2 {
+		t.Fatalf("secrets called db = %v, want two", secrets)
+	}
+	bID := scopeSecretID(t, db, "db", func(it scopeItem) bool { return it.Repo == "acme/prod" })
+	for _, c := range scopeConsumers(t, db, bID, "0.60") {
+		if c.Node.Name != "default/Deployment/api [api]" {
+			t.Errorf("B's consumer %q, want only B's Deployment", c.Node.Name)
+		}
+	}
+}

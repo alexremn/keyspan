@@ -60,7 +60,7 @@ func codeownersGraph(entries []codeownersEntry, relpath, repo string) ([]graph.N
 
 	for _, entry := range entries {
 		resourceName := "path:" + entry.pattern
-		resourceID := graph.NodeID(graph.NodeConsumer, "path:"+repo+"/"+entry.pattern)
+		resourceID := graph.NodeID(graph.NodeConsumer, "path:"+keyPart(repo)+"/"+entry.pattern)
 		if !seenNode[resourceID] {
 			seenNode[resourceID] = true
 			nodes = append(nodes, graph.Node{
