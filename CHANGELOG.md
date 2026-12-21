@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `--fingerprint-inline` compared a random value of a Kubernetes Secret, so the
+  same manifests gave different answers: two Secrets that shared only a username
+  were linked at 0.95 in most scans, and two that shared a password in few. It now
+  compares the value of the key that names the credential (`password`, `tls.key`,
+  `api-token`), or the only value of a one-key Secret. If you use the flag, scan
+  again.
+- Placeholders no longer link unrelated secrets at 0.95: empty values,
+  `CHANGEME`, `<password>`, `${VAR}` and `{{ ... }}` in manifests, and values that
+  a report was masked with afterwards, such as `***`, `XXXXXXXX` or `[REDACTED]`.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added
