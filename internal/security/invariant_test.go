@@ -14,6 +14,7 @@ import (
 
 	"github.com/alexremn/keyspan/internal/correlate"
 	"github.com/alexremn/keyspan/internal/graph"
+	"github.com/alexremn/keyspan/internal/normalize"
 	"github.com/alexremn/keyspan/internal/render"
 	"github.com/alexremn/keyspan/internal/scan"
 	"github.com/alexremn/keyspan/internal/store"
@@ -131,6 +132,17 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	g2, err := st2.LoadGraph()
 	if err != nil {
 		t.Fatalf("LoadGraph reopen: %v", err)
+	}
+
+	// The inline Secret was compared by its credential key, so that path ran.
+	var inlineFP string
+	for _, n := range g2.Nodes() {
+		if n.Type == graph.NodeSecret && n.Name == "aws-creds" {
+			inlineFP = n.Fingerprint
+		}
+	}
+	if want := normalize.Fingerprint(salt, knownSecret); inlineFP != want {
+		t.Errorf("aws-creds fingerprint = %q, want the one of its AWS_SECRET_ACCESS_KEY", inlineFP)
 	}
 
 	// Resolve a secret that exists post-scan (the k8s Secret referenced via

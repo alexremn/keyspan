@@ -189,7 +189,7 @@ Global flags: `--db PATH` (default `./keyspan.db`, mode `0600`),
 `--out FILE`, `--include-locations`, `--aggressive-names`,
 `--fingerprint-inline` (compare a Kubernetes Secret's `password`, `token` or
 other credential key, so two manifests holding the same value are linked; never
-a placeholder such as `CHANGEME`).
+a username, host or placeholder such as `CHANGEME`).
 
 Exit codes: `0` ok · `1` runtime error · `2` usage / multi-match · `3` no-match.
 
