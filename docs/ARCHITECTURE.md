@@ -17,6 +17,14 @@ Each stage is a package with one responsibility and a typed boundary:
   records — decoupled from storage. New surface = one new scanner, zero core
   changes. Ingesters turn gitleaks/trufflehog findings into graph entry points
   (the wedge).
+- **Code owners** (`scan.CodeOwners`) runs once per scanned root, after its
+  scanners. It takes each consumer's files from the locations of its structural
+  edges and adds an `owned_by` edge to every owner that the last matching
+  CODEOWNERS rule names, so a new scanner gets owners without knowing about
+  them. A consumer found in two files has the owners of both. Rules are parsed
+  one line at a time with `github.com/hmarr/codeowners`; a line it cannot parse
+  (such as a pattern with `[`, `:` or `$`) is skipped with a warning. CODEOWNERS
+  is looked for in the scanned root only.
 - **Normalizer** (`internal/normalize`) canonicalizes names (identity-grade) and
   computes salted fingerprints.
 - **Correlator** (`internal/correlate`) runs independent rules, emitting
@@ -48,7 +56,6 @@ recomputes correlation over the current graph.
   | Kubernetes workload | `k8s:<repo>/<namespace>/<kind>/<name>#<container>` |
   | ExternalSecret | `k8s:<repo>/<namespace>/ExternalSecret/<name>` |
   | Backend key | `store:<repo>/SecretStore/<namespace>/<store>/<key>` or `store:<repo>/<store kind>/<store>/<key>` |
-  | CODEOWNERS path | `path:<repo>/<pattern>` |
   | Namespace owner | `ns:<namespace>` |
   | CODEOWNERS owner | `team:<owner>`, `user:<owner>` or `email:<owner>` |
   | Finding | `<tool>:<location key>` |
@@ -64,7 +71,7 @@ recomputes correlation over the current graph.
   `<store kind>`, `%`, `/` and `#` are written `%25`, `%2F` and `%23`, so a
   label such as `owner/repo` or an odd name in a manifest cannot make two keys
   equal; plain names are written as they are. A path that ends a key (`<path>`,
-  `<key>`, `<pattern>`) is kept as written.
+  `<key>`) is kept as written.
 
   A manifest without `metadata.namespace` keeps an empty namespace: the real
   one is decided at apply time, so none is assumed. Equal names in different
@@ -131,7 +138,8 @@ was detected as):
    finding's per-database id never decides between scanned secrets.
 2. Collect consumers by following incoming structural edges (conf 1.0), so a
    consumer's path confidence equals the bottleneck of the `correlates` hops.
-3. Collect owners via outgoing `owned_by` edges.
+3. Collect owners via outgoing `owned_by` edges: CODEOWNERS owners and the
+   Kubernetes namespace. DOT and HTML draw them as dotted lines.
 4. Attach provenance: a consumer's chain is the `correlates` edges from the
    start secret in path order, then the structural edge. In JSON (and the HTML
    payload) this is `chain`; the structural edge, with the consumer's file

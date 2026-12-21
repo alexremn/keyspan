@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Scan an existing database's folders again to get owners from CODEOWNERS; the
+database does not need to be recreated.
+
+### Added
+
+- `blast-radius` and `export` show the CODEOWNERS owners of each workflow and
+  manifest that uses a secret, in every format. Matching follows GitHub: the
+  last matching rule wins, and a rule without owners means no owner. Lines that
+  cannot be parsed are skipped with one warning, and a file over GitHub's 3 MB
+  limit is ignored with a warning.
+- The GitHub Action's comment has an `Owners` column when `reveal-names` is on.
+  Public repositories never show it.
+
+### Changed
+
+- CODEOWNERS patterns are no longer stored as `path:` nodes.
+
+### Fixed
+
+- CODEOWNERS is read in repositories without `.github/workflows`.
+- Every container of a workload shows its namespace as an owner, not only the
+  first.
+- DOT and HTML connect owners to the consumers they own.
+
 ## [1.1.0] - 2026-12-21
 
 ### Breaking
