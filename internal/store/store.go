@@ -186,11 +186,14 @@ func (s *Store) SourceKey(label string) (string, error) {
 	return key, nil
 }
 
-// SourceRows is the full set of nodes and edges one source holds.
+// SourceRows is the full set of nodes and edges one source holds. When Replaces
+// names another source's key, that source and all its rows are deleted first,
+// so Source can take its label over.
 type SourceRows struct {
-	Source Source
-	Nodes  []graph.Node
-	Edges  []graph.Edge
+	Source   Source
+	Replaces string
+	Nodes    []graph.Node
+	Edges    []graph.Edge
 }
 
 // ReplaceSources replaces every node and edge each source wrote before with its
@@ -227,18 +230,42 @@ func (s *Store) ReplaceSources(runID int64, rows []SourceRows, correlate func(*g
 }
 
 func replaceSource(tx *sql.Tx, runID int64, r SourceRows) error {
+	if r.Replaces != "" && r.Replaces != r.Source.Key {
+		if err := deleteSource(tx, r.Replaces); err != nil {
+			return err
+		}
+	}
 	if err := claimSource(tx, r.Source); err != nil {
 		return err
 	}
-	for _, q := range []string{"DELETE FROM edges WHERE source = ?", "DELETE FROM nodes WHERE source = ?"} {
-		if _, err := tx.Exec(q, r.Source.Key); err != nil {
-			return fmt.Errorf("clear source %q: %w", r.Source.Key, err)
-		}
+	if err := clearSource(tx, r.Source.Key); err != nil {
+		return err
 	}
 	if err := insertNodes(tx, runID, r.Source.Key, r.Nodes); err != nil {
 		return err
 	}
 	return insertEdges(tx, runID, r.Source.Key, r.Edges)
+}
+
+// clearSource deletes every node and edge the source key wrote.
+func clearSource(tx *sql.Tx, key string) error {
+	for _, q := range []string{"DELETE FROM edges WHERE source = ?", "DELETE FROM nodes WHERE source = ?"} {
+		if _, err := tx.Exec(q, key); err != nil {
+			return fmt.Errorf("clear source %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// deleteSource deletes the source key, its nodes and its edges.
+func deleteSource(tx *sql.Tx, key string) error {
+	if err := clearSource(tx, key); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM sources WHERE key = ?", key); err != nil {
+		return fmt.Errorf("delete source %q: %w", key, err)
+	}
+	return nil
 }
 
 // claimSource records src, or returns ErrLabelTaken if another source holds its label.

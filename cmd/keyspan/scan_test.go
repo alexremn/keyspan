@@ -406,8 +406,9 @@ func TestScanNamesRepoAfterFolder(t *testing.T) {
 
 		err := scanInto(t, dbPath, "scan", b)
 
-		if exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), `"api" was already scanned from `+strconv.Quote(a)) {
-			t.Fatalf("err = %v, want exit 2 naming %s", err, a)
+		want := `"api" was already scanned from ` + strconv.Quote(a) + `; use --name "api" to rescan it from ` + strconv.Quote(b)
+		if exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want exit 2 with %q", err, want)
 		}
 		if n := scanNodeCount(t, dbPath); n != before {
 			t.Errorf("nodes = %d, want %d", n, before)
@@ -416,6 +417,84 @@ func TestScanNamesRepoAfterFolder(t *testing.T) {
 			t.Errorf("scan --name api-b: %v", err)
 		}
 	})
+}
+
+func TestScanNameTakesOverAMovedFolder(t *testing.T) {
+	t.Run("a clone in a new temp dir replaces the old one", func(t *testing.T) {
+		// Arrange: a first clone with a workflow the second clone lacks.
+		a, b := scanAPIDir(t), scanAPIDir(t)
+		dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+		writeExtraWorkflow(t, a)
+		if err := scanInto(t, dbPath, "scan", "--name", "api", a); err != nil {
+			t.Fatalf("scan a: %v", err)
+		}
+
+		// Act
+		err := scanInto(t, dbPath, "scan", "--name", "api", b)
+
+		// Assert
+		if err != nil {
+			t.Fatalf("scan --name api b: %v, want the label taken over", err)
+		}
+		if key := sourceKey(t, dbPath, "api"); key != scanKeyPrefix+b {
+			t.Errorf("SourceKey(api) = %q, want %q", key, scanKeyPrefix+b)
+		}
+		if err := scanInto(t, dbPath, "blast-radius", "name:EXTRA"); exitCodeFor(err) != exitNoMatch {
+			t.Errorf("blast-radius EXTRA: err = %v, want exit 3 (old clone's rows gone)", err)
+		}
+		if err := scanInto(t, dbPath, "blast-radius", "name:DEPLOY_TOKEN"); err != nil {
+			t.Errorf("blast-radius DEPLOY_TOKEN: %v, want one match from the new clone", err)
+		}
+	})
+	t.Run("a report's label is never taken over", func(t *testing.T) {
+		// Arrange
+		dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+		report, err := filepath.Abs("../../internal/scan/testdata/gitleaks/basic.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := scanInto(t, dbPath, "ingest", "gitleaks", report); err != nil {
+			t.Fatalf("ingest: %v", err)
+		}
+		label := "ingest:gitleaks:" + report
+		before := scanNodeCount(t, dbPath)
+
+		// Act
+		err = scanInto(t, dbPath, "scan", "--name", label, scanAPIDir(t))
+
+		// Assert
+		if exitCodeFor(err) != exitUsage {
+			t.Errorf("err = %v, want exit 2", err)
+		}
+		if key := sourceKey(t, dbPath, label); key != label {
+			t.Errorf("SourceKey = %q, want the report's key %q", key, label)
+		}
+		if n := scanNodeCount(t, dbPath); n != before {
+			t.Errorf("nodes = %d, want %d", n, before)
+		}
+	})
+}
+
+func writeExtraWorkflow(t *testing.T, repo string) {
+	t.Helper()
+	wf := "on: push\njobs:\n  b:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets.EXTRA }}\n"
+	if err := os.WriteFile(filepath.Join(repo, ".github", "workflows", "extra.yml"), []byte(wf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sourceKey(t *testing.T, dbPath, label string) string {
+	t.Helper()
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	key, err := st.SourceKey(label)
+	if err != nil {
+		t.Fatalf("SourceKey: %v", err)
+	}
+	return key
 }
 
 // scanAPIDir returns a fixture repo at <tmp>/api.
