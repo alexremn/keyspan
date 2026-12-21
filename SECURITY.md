@@ -81,3 +81,12 @@ treats the start of `Match` as a boundary, so if gitleaks cut a credential at
 `+`, `/`, `!` or a non-ASCII character and the rest has no digit, that rest can
 be stored as a name. Both need a credential right before another detected
 secret in one `Match`.
+
+## Names Taken from CODEOWNERS
+
+An owner in CODEOWNERS is stored and shown as written when it has the form of a
+GitHub user, team or e-mail address; patterns and comments are never stored. A
+user name longer than GitHub's 39 characters, which most tokens are, makes
+keyspan skip the rule. Known limit: a shorter credential written exactly as
+`@name`, or one that is part of a team name or an e-mail address, cannot be told
+from an owner and is stored.

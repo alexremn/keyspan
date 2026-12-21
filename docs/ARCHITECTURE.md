@@ -23,8 +23,10 @@ Each stage is a package with one responsibility and a typed boundary:
   CODEOWNERS rule names, so a new scanner gets owners without knowing about
   them. A consumer found in two files has the owners of both. Rules are parsed
   one line at a time with `github.com/hmarr/codeowners`; a line it cannot parse
-  (such as a pattern with `[`, `:` or `$`) is skipped with a warning. CODEOWNERS
-  is looked for in the scanned root only.
+  (such as a pattern with `[`, `:` or `$`), a rule for `/`, one with over 100
+  owners and one with a user name over 39 characters are skipped with a warning.
+  A file over 3 MB or 20,000 rules is ignored with a warning. CODEOWNERS is
+  looked for in the scanned root only.
 - **Normalizer** (`internal/normalize`) canonicalizes names (identity-grade) and
   computes salted fingerprints.
 - **Correlator** (`internal/correlate`) runs independent rules, emitting
