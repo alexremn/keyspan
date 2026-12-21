@@ -187,7 +187,9 @@ keyspan version
 Global flags: `--db PATH` (default `./keyspan.db`, mode `0600`),
 `--min-confidence FLOAT` (default `0.50`), `--format human|json|dot|html`,
 `--out FILE`, `--include-locations`, `--aggressive-names`,
-`--fingerprint-inline`.
+`--fingerprint-inline` (compare a Kubernetes Secret's `password`, `token` or
+other credential key, so two manifests holding the same value are linked; never
+a placeholder such as `CHANGEME`).
 
 Exit codes: `0` ok · `1` runtime error · `2` usage / multi-match · `3` no-match.
 

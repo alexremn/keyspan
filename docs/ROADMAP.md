@@ -35,9 +35,6 @@ repositories.
 
 ## Next — close the cloud gap
 
-- **Other redaction placeholders**: treat placeholders other than `REDACTED`
-  (such as `***`) as redacted, so such findings stop linking to each other by
-  value.
 - **AWS IAM + Secrets Manager scanner** (the long pole): join an ESO
   `remoteRef` backend key to the real AWS secret; **AKIA** access-key-ID and ARN
   identity joins.

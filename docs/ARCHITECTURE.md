@@ -116,6 +116,14 @@ recomputes correlation over the current graph.
 | `reference-chain` | ExternalSecret `syncs` → Secret ← workload `injects`/`mounts` | 0.90 | High |
 | `name-match` | names match under name-grade normalization | 0.55 | Low |
 
+A value gets no fingerprint when it is a placeholder: empty, cut short (`...`),
+masked (`***`, `XXXX`), a template (`<password>`, `${VAR}`, `{{ ... }}`) or a
+word such as `REDACTED` or `CHANGEME`. With `--fingerprint-inline`, a Kubernetes
+Secret is fingerprinted by the value of its first key, by name, whose last word
+names a credential (`password`, `tls.key`, `api-token`; not `url`), else by its
+only value if it has one key, else not at all. Known limit: a Secret has one
+fingerprint, so only that value is compared.
+
 `fingerprint-match` and `name-match` link a group as a star: each member to
 the member that ranks first (the hub): a scanned secret before a finding's,
 whose id is salted per database, then the lowest id, so the widest-path search joins every
