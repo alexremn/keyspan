@@ -15,15 +15,16 @@ import (
 )
 
 // listItem is one secret in `list --format json`. The shape is an interface for
-// the GitHub Action: all six fields are always present.
+// the GitHub Action: all seven fields are always present.
 type listItem struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Surface   string `json:"surface"`
-	Repo      string `json:"repo"`
-	Namespace string `json:"namespace"`
-	Consumers int    `json:"consumers"`
-	scope     string // where the secret lives, ready to print
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Surface     string `json:"surface"`
+	Repo        string `json:"repo"`
+	Namespace   string `json:"namespace"`
+	Environment string `json:"environment"`
+	Consumers   int    `json:"consumers"`
+	scope       string // where the secret lives, ready to print
 }
 
 func newListCmd() *cobra.Command {
@@ -87,13 +88,14 @@ func listItems(g *graph.Graph) []listItem {
 			continue
 		}
 		items = append(items, listItem{
-			ID:        n.ID,
-			Name:      n.Name,
-			Surface:   render.Surface(n),
-			Repo:      n.Attrs["repo"],
-			Namespace: n.Attrs["namespace"],
-			Consumers: countConsumers(g, n.ID),
-			scope:     render.ScopeText(n),
+			ID:          n.ID,
+			Name:        n.Name,
+			Surface:     render.Surface(n),
+			Repo:        n.Attrs["repo"],
+			Namespace:   n.Attrs["namespace"],
+			Environment: n.Attrs["environment"],
+			Consumers:   countConsumers(g, n.ID),
+			scope:       render.ScopeText(n),
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {

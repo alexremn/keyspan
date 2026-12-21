@@ -54,7 +54,10 @@ var htmlTemplate = template.Must(template.New("keyspan").Parse(`<!DOCTYPE html>
   var raw = document.getElementById('keyspan-data').textContent;
   var data = JSON.parse(atob(raw));
   var elements = [];
-  function pushNode(n){ elements.push({ data: { id: n.id, label: n.name, ntype: n.type } }); }
+  function pushNode(n){
+    var label = n.attrs.environment ? n.name + ' (' + n.attrs.environment + ')' : n.name;
+    elements.push({ data: { id: n.id, label: label, ntype: n.type } });
+  }
   pushNode(data.start);
   (data.cluster||[]).forEach(pushNode);
   (data.consumers||[]).forEach(function(c){

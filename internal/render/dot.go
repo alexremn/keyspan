@@ -56,7 +56,11 @@ func (dotRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error 
 		if fill == "" {
 			fill = "#bdc3c7"
 		}
-		b.WriteString("  \"" + id + "\" [label=\"" + dotEscape(n.Name) + "\", fillcolor=\"" + fill + "\"];\n")
+		label := n.Name
+		if environment := n.Attrs["environment"]; environment != "" {
+			label += " (" + environment + ")"
+		}
+		b.WriteString("  \"" + id + "\" [label=\"" + dotEscape(label) + "\", fillcolor=\"" + fill + "\"];\n")
 	}
 
 	// Edges from consumer chains, and from each consumer to its owners.

@@ -18,8 +18,8 @@ func Surface(n graph.Node) string {
 	return n.Attrs["source"]
 }
 
-// ScopeText says where a node lives: its surface, then repo/namespace,
-// skipping empty parts, each through DisplayText so it is safe in a column.
+// ScopeText says where a node lives: its surface, then repo/namespace or
+// repo/environment, skipping empty parts, each through DisplayText so it is safe in a column.
 func ScopeText(n graph.Node) string { return scopeText(n, DisplayText) }
 
 // scopeText is ScopeText with each part passed through esc.
@@ -28,7 +28,7 @@ func scopeText(n graph.Node, esc func(string) string) string {
 	if s := Surface(n); s != "" {
 		parts = append(parts, esc(s))
 	}
-	for _, p := range []string{n.Attrs["repo"], n.Attrs["namespace"]} {
+	for _, p := range []string{n.Attrs["repo"], n.Attrs["namespace"], n.Attrs["environment"]} {
 		if p != "" {
 			place = append(place, esc(p))
 		}

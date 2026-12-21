@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,11 +14,12 @@ import (
 
 // scopeItem is one secret in `list --format json`.
 type scopeItem struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Surface   string `json:"surface"`
-	Repo      string `json:"repo"`
-	Namespace string `json:"namespace"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Surface     string `json:"surface"`
+	Repo        string `json:"repo"`
+	Namespace   string `json:"namespace"`
+	Environment string `json:"environment"`
 }
 
 // scopeConsumer is one consumer in `blast-radius --format json`.
@@ -446,6 +448,54 @@ func TestFindingSecretsShowTheirTool(t *testing.T) {
 		}
 		if !strings.Contains(listOut, "  aws  "+tool+"  0 consumer(s)\n") {
 			t.Errorf("list misses the %s secret:\n%s", tool, listOut)
+		}
+	}
+}
+
+const environmentsWorkflow = `on: push
+jobs:
+  test:
+    steps: [{name: d, run: "x ${{ secrets.DB_PASSWORD }}"}]
+  staging:
+    environment: staging
+    steps: [{name: d, run: "x ${{ secrets.DB_PASSWORD }}"}]
+  production:
+    environment: {name: production}
+    steps: [{name: d, run: "x ${{ secrets.DB_PASSWORD }}"}]
+`
+
+func TestEnvironmentsAreToldApart(t *testing.T) {
+	resetFlags(t)
+	db := scopeDB(t, scopeRepo(t, "app", map[string]string{".github/workflows/ci.yml": environmentsWorkflow}))
+
+	// The name alone is ambiguous, and each candidate says where it lives.
+	out, err := runCLI("--db", db, "blast-radius", "DB_PASSWORD")
+	if got := exitCodeFor(err); got != exitUsage {
+		t.Errorf("exit code = %d (%v), want %d", got, err, exitUsage)
+	}
+	for _, scope := range []string{"gha app", "gha app/staging", "gha app/production"} {
+		if !strings.Contains(out, "DB_PASSWORD  "+scope+"\n") {
+			t.Errorf("no candidate in %q:\n%s", scope, out)
+		}
+	}
+
+	// From staging, the other environments are only a guess.
+	id := scopeSecretID(t, db, "DB_PASSWORD", func(it scopeItem) bool { return it.Environment == "staging" })
+	const file = "gha:.github/workflows/ci.yml#"
+	tests := []struct {
+		minConfidence string
+		want          map[string]float64
+	}{
+		{"0.5", map[string]float64{file + "staging.d": 1, file + "test.d": 0.55, file + "production.d": 0.55}},
+		{"0.6", map[string]float64{file + "staging.d": 1}},
+	}
+	for _, tt := range tests {
+		got := map[string]float64{}
+		for _, c := range scopeConsumers(t, db, id, tt.minConfidence) {
+			got[c.Node.Name] = c.Confidence
+		}
+		if !maps.Equal(got, tt.want) {
+			t.Errorf("--min-confidence %s: consumers = %v, want %v", tt.minConfidence, got, tt.want)
 		}
 	}
 }

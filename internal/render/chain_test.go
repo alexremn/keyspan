@@ -209,3 +209,67 @@ func TestRenderDOTDrawsLinks(t *testing.T) {
 		t.Errorf("want the correlates edge drawn once as %s:\n%s", link, out)
 	}
 }
+
+// environmentResult is a start secret read in the given environment and a
+// linked secret without one.
+func environmentResult(environment string) graph.QueryResult {
+	r := linkedResult(graph.RuleNameMatch, graph.ConfNameMatch, nil)
+	r.Start.Attrs = map[string]string{"surface": "gha", "repo": "r", "environment": environment}
+	for i := range r.Cluster {
+		if r.Cluster[i].ID == r.Start.ID {
+			r.Cluster[i] = r.Start
+		}
+	}
+	return r
+}
+
+func TestHumanNamesTheEnvironment(t *testing.T) {
+	name := environmentResult("").Start.Name
+	tests := []struct{ environment, header, scope string }{
+		{"production", name + " (environment production)\n", "(gha r/production)"},
+		{"a\x1b[31m\nb", name + ` (environment a\x1b[31m\nb)` + "\n", `(gha r/a\x1b[31m\nb)`},
+		{"", name + "\n", "(gha r)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.environment, func(t *testing.T) {
+			out := renderAs(t, "human", environmentResult(tt.environment))
+			if !strings.HasPrefix(out, tt.header) {
+				t.Errorf("first line is not %q:\n%s", tt.header, out)
+			}
+			if !strings.Contains(out, tt.scope) {
+				t.Errorf("no link names the scope %q:\n%s", tt.scope, out)
+			}
+			if strings.Contains(out, "\x1b") {
+				t.Errorf("a raw escape character reached the output: %q", out)
+			}
+		})
+	}
+}
+
+func TestDOTLabelsNameTheEnvironment(t *testing.T) {
+	name := environmentResult("").Start.Name
+	tests := []struct{ environment, label string }{
+		{"production", `[label="` + name + ` (production)"`},
+		{"a\x1b[31m\n\"b", `[label="` + name + ` (a[31m\n\"b)"`},
+		{"", `[label="` + name + `"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.environment, func(t *testing.T) {
+			if out := renderAs(t, "dot", environmentResult(tt.environment)); !strings.Contains(out, tt.label) {
+				t.Errorf("no label %q:\n%s", tt.label, out)
+			}
+		})
+	}
+}
+
+// The page builds its labels in the browser, so this pins the script and the
+// payload field it reads.
+func TestHTMLLabelsNameTheEnvironment(t *testing.T) {
+	page := renderAs(t, "html", environmentResult("production"))
+	if !strings.Contains(page, `n.attrs.environment ? n.name + ' (' + n.attrs.environment + ')' : n.name`) {
+		t.Error("the page does not put the environment in a node's label")
+	}
+	if payload := htmlPayload(t, page); !strings.Contains(payload, `"environment":"production"`) {
+		t.Errorf("the payload lacks the environment: %s", payload)
+	}
+}
