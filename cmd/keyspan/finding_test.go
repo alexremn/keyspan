@@ -17,11 +17,33 @@ import (
 )
 
 // gitleaksRecord is one gitleaks finding at a.env:line, with its location id.
-func gitleaksRecord(line int, secret, match string) (record, locID string) {
-	locID = fmt.Sprintf("c:a.env:generic-api-key:%d", line)
-	record = fmt.Sprintf(`{"RuleID":"generic-api-key","File":"a.env","StartLine":%d,"Fingerprint":%q,"Secret":%q,"Match":%q}`,
-		line, locID, secret, match)
-	return record, locID
+func gitleaksRecord(line int, secret, match string) string {
+	return fmt.Sprintf(`{"RuleID":"generic-api-key","File":"a.env","StartLine":%d,"Fingerprint":%q,"Secret":%q,"Match":%q}`,
+		line, fmt.Sprintf("c:a.env:generic-api-key:%d", line), secret, match)
+}
+
+// findingAt returns the ID of the one finding node in the DB at file:line.
+func findingAt(t *testing.T, dbPath, file string, line int) string {
+	t.Helper()
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	g, err := st.LoadGraph()
+	if err != nil {
+		t.Fatalf("LoadGraph: %v", err)
+	}
+	var ids []string
+	for _, n := range g.Nodes() {
+		if n.Type == graph.NodeFinding && n.Attrs["file"] == file && n.Attrs["line"] == fmt.Sprint(line) {
+			ids = append(ids, n.ID)
+		}
+	}
+	if len(ids) != 1 {
+		t.Fatalf("findings at %s:%d = %v, want one", file, line, ids)
+	}
+	return ids[0]
 }
 
 // writeGitleaksReport writes records as a gitleaks JSON array and returns its path.
@@ -46,11 +68,11 @@ func TestFindingLinksToWorkflowSecret(t *testing.T) {
 			// Arrange: a fresh DB with a workflow using DATABASE_PASSWORD and a finding naming it.
 			repo := scopeRepo(t, "shop", map[string]string{".github/workflows/ci.yml": workflowUsing("DATABASE_PASSWORD")})
 			db := scopeDB(t, repo)
-			record, locID := gitleaksRecord(1, tt.secret, tt.match)
+			record := gitleaksRecord(1, tt.secret, tt.match)
 			if err := scanInto(t, db, "ingest", "gitleaks", writeGitleaksReport(t, []string{record})); err != nil {
 				t.Fatalf("ingest: %v", err)
 			}
-			findingID := graph.NodeID(graph.NodeFinding, "gitleaks:"+locID+":0")
+			findingID := findingAt(t, db, "a.env", 1)
 
 			// Act
 			var res struct {
@@ -74,7 +96,7 @@ func TestUnrelatedFindingsAreNotLinked(t *testing.T) {
 	// Arrange: 200 findings of one rule, each a different value with no name.
 	var records []string
 	for i := 1; i <= 200; i++ {
-		record, _ := gitleaksRecord(i, fmt.Sprintf("value-%03d-xyz", i), fmt.Sprintf("value-%03d-xyz", i))
+		record := gitleaksRecord(i, fmt.Sprintf("value-%03d-xyz", i), fmt.Sprintf("value-%03d-xyz", i))
 		records = append(records, record)
 	}
 	db := filepath.Join(t.TempDir(), "keyspan.db")
@@ -143,7 +165,7 @@ func TestFindingLocationHiddenByDefault(t *testing.T) {
 	if err := scanInto(t, db, "ingest", "gitleaks", writeGitleaksReport(t, []string{record})); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
-	ref := "finding:" + graph.NodeID(graph.NodeFinding, "gitleaks:c:config/app.env:generic-api-key:7:0")
+	ref := "finding:" + findingAt(t, db, "config/app.env", 7)
 
 	for _, format := range []string{"human", "json", "dot", "html"} {
 		t.Run(format, func(t *testing.T) {

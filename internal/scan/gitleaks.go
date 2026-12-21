@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/alexremn/keyspan/internal/graph"
+	"github.com/alexremn/keyspan/internal/normalize"
 )
 
 // gitleaksFinding is the subset of a gitleaks JSON-array record keyspan reads.
@@ -64,8 +65,10 @@ func (g *gitleaksIngester) Ingest(_ context.Context, reportPath string) ([]graph
 }
 
 func (g *gitleaksIngester) recordToGraph(rec gitleaksFinding) (graph.Node, graph.Node, graph.Edge) {
-	// gitleaks' Fingerprint names the line; the column tells apart two findings on it.
-	locID := fmt.Sprintf("%s:%d", rec.Fingerprint, rec.StartColumn)
+	// gitleaks' Fingerprint names the line; the column tells apart two findings
+	// on it. The location is keyed through the DB salt: a plain hash of it
+	// would let anyone guess the hidden file and line back from the ID.
+	locID := normalize.Fingerprint(g.salt, fmt.Sprintf("%s:%d", rec.Fingerprint, rec.StartColumn))
 	findingID := graph.NodeID(graph.NodeFinding, "gitleaks:"+locID)
 	finding := graph.Node{
 		ID:   findingID,
