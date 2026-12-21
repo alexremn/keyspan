@@ -116,14 +116,28 @@ func outputWriter(cmd *cobra.Command) (w interface {
 	if strings.TrimSpace(flagOut) == "" {
 		return cmd.OutOrStdout(), func() {}, nil
 	}
-	f, err := os.OpenFile(flagOut, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := openOut(flagOut)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open --out file: %w", err)
-	}
-	// An existing file keeps its mode on open; tighten it like a new one.
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("chmod --out file: %w", err)
+		return nil, nil, err
 	}
 	return f, func() { _ = f.Close() }, nil
+}
+
+// openOut opens path for a report, creating it 0600. An existing regular file
+// keeps its mode on open, so it is tightened to 0600 too; a device such as
+// /dev/null is left as it is.
+func openOut(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open --out file: %w", err)
+	}
+	info, err := f.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		err = f.Chmod(0o600)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("tighten --out file: %w", err)
+	}
+	return f, nil
 }
