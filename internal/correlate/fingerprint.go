@@ -11,7 +11,7 @@ import "github.com/alexremn/keyspan/internal/graph"
 // Highest-confidence rule (0.95).
 type fingerprintMatch struct{}
 
-func (fingerprintMatch) ID() string { return "fingerprint-match" }
+func (fingerprintMatch) ID() string { return graph.RuleFingerprintMatch }
 
 func (r fingerprintMatch) Apply(g *graph.Graph) []graph.Edge {
 	// Bucket Secret nodes by their non-empty fingerprint.

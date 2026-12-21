@@ -5,10 +5,12 @@ package render
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/alexremn/keyspan/internal/correlate"
 	"github.com/alexremn/keyspan/internal/graph"
 )
 
@@ -124,6 +126,46 @@ func TestRenderJSONSendsEmptyTokensForFingerprintMatch(t *testing.T) {
 	if strings.Count(out, `"matched_tokens": []`) != 2 {
 		t.Errorf("want an empty matched_tokens on each fingerprint-match edge:\n%s", out)
 	}
+}
+
+func TestCorrelatedFingerprintMatchRendersNoTokens(t *testing.T) {
+	// Arrange: two secrets with one fingerprint, linked by the real correlator.
+	g := graph.New()
+	for _, id := range []string{"s1", "s2"} {
+		g.AddNode(graph.Node{ID: id, Type: graph.NodeSecret, Name: "TOKEN_" + id, Fingerprint: linkFingerprint})
+	}
+	g.AddNode(graph.Node{ID: "c1", Type: graph.NodeConsumer, Name: "job"})
+	g.AddEdge(graph.Edge{ID: "e1", Src: "c1", Dst: "s2", Type: graph.EdgeReferences, Direction: graph.Directed, Confidence: 1.0})
+	for _, e := range correlate.Correlate(g, correlate.Options{}) {
+		g.AddEdge(e)
+	}
+	r := g.BlastRadius("s1", graph.DefaultMinConfidence)
+
+	for _, format := range []string{"json", "html"} {
+		t.Run(format, func(t *testing.T) {
+			// Act
+			out := renderAs(t, format, r)
+			if format == "html" {
+				out = htmlPayload(t, out)
+			}
+
+			// Assert
+			fpEdge := `"rule_id":"fingerprint-match","evidence":["shared value-fingerprint"],"matched_tokens":[]`
+			if strings.Contains(out, linkFingerprint) || !strings.Contains(compactJSON(t, out), fpEdge) {
+				t.Errorf("want the fingerprint-match edge with empty matched_tokens:\n%s", out)
+			}
+		})
+	}
+}
+
+// compactJSON removes the insignificant whitespace from a JSON document.
+func compactJSON(t *testing.T, doc string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, []byte(doc)); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	return buf.String()
 }
 
 func TestRenderDOTDrawsLinks(t *testing.T) {

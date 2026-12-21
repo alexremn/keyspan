@@ -20,7 +20,7 @@ import (
 // Confidence 0.90 (High): structural chain, not a fuzzy guess.
 type referenceChain struct{}
 
-func (referenceChain) ID() string { return "reference-chain" }
+func (referenceChain) ID() string { return graph.RuleReferenceChain }
 
 func (r referenceChain) Apply(g *graph.Graph) []graph.Edge {
 	var edges []graph.Edge

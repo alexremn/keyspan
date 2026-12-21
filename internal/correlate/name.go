@@ -16,7 +16,7 @@ type nameMatch struct {
 	aggressive bool
 }
 
-func (nameMatch) ID() string { return "name-match" }
+func (nameMatch) ID() string { return graph.RuleNameMatch }
 
 func (r nameMatch) Apply(g *graph.Graph) []graph.Edge {
 	// Bucket Secret nodes by their graded name; skip nodes with an empty grade.
