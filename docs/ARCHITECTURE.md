@@ -131,7 +131,7 @@ was detected as):
    tool), repository and namespace; DOT and HTML draw the hops as dashed lines
    without arrows. A `fingerprint-match` edge's matched tokens are
    fingerprints, so no format renders them.
-   Sort by path confidence, then surface, then name.
+   Sort by path confidence, then name, then node ID.
 
 ## Storage
 
