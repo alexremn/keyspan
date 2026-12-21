@@ -214,6 +214,12 @@ func TestActionScansUnderTheRepositoryName(t *testing.T) {
 		if got := s.Env["KEYSPAN_NAME"]; got != "${{ github.repository }}" {
 			t.Errorf("step %q KEYSPAN_NAME = %q, want github.repository", s.Name, got)
 		}
+		if got := s.Env["KEYSPAN_SCAN_LOG"]; got != "${{ runner.temp }}/keyspan-scan.log" {
+			t.Errorf("step %q KEYSPAN_SCAN_LOG = %q, want one file for both steps", s.Name, got)
+		}
+		if s.Name == "Scan and ingest" && !strings.Contains(s.Run, `2>&1 | tee "$KEYSPAN_SCAN_LOG"`) {
+			t.Errorf("the scan's warnings do not reach KEYSPAN_SCAN_LOG")
+		}
 		if s.Name == "Scan and ingest" && !strings.Contains(s.Run, `scan --name "$KEYSPAN_NAME"`) {
 			t.Errorf("scan step does not pass --name: %s", s.Run)
 		}
