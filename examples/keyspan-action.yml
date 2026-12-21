@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
 
       - name: keyspan blast radius (masked by default)
-        uses: alexremn/keyspan/action@v1.4.0
+        uses: alexremn/keyspan/action@v1.4.1
         with:
           path: "."
           min-confidence: "0.50"

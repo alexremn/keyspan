@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-21
+
 ### Fixed
 
 - `--fingerprint-inline` compared a random value of a Kubernetes Secret, so the
@@ -345,7 +347,8 @@ database does not need to be recreated.
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/alexremn/keyspan/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/alexremn/keyspan/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/alexremn/keyspan/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/alexremn/keyspan/compare/v1.1.0...v1.2.0
