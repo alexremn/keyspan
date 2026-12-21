@@ -87,7 +87,8 @@ render_secret() {
       + (if $reveal == "true" then [(.node.name | cell), owners] else [] end)
       + (if $locs == "true" then [location] else [] end);
     def line: "| " + join(" | ") + " |";
-    (if $reveal == "true" then "### Secret \(.start.name | cell)" else "### secret (masked)" end)
+    def environment: .start.attrs.environment // "" | if . == "" then "" else " (environment \(cell))" end;
+    (if $reveal == "true" then "### Secret \(.start.name | cell)" + environment else "### secret (masked)" end)
       + " — \(.consumers | length) consumer(s)",
     "",
     (cols | line),

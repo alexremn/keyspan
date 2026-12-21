@@ -404,3 +404,37 @@ jobs:
 		t.Errorf("linked consumer's location missing:\n%s", res.summary)
 	}
 }
+
+// The full scan sees both environments, the scan of the changed files only
+// staging, so the report also shows that both give the secret one ID.
+func TestEntrypointHeadingNamesTheEnvironment(t *testing.T) {
+	workflow := func(environment string) string {
+		return "on: push\njobs:\n  j:\n    environment: " + environment +
+			"\n    steps: [{name: d, run: \"x ${{ secrets.DB_PASSWORD }}\"}]\n"
+	}
+	pr := newPR(t, func(dir string) {
+		writeFile(t, dir, ".github/workflows/one.yml", workflow("production"))
+	}, func(dir string) {
+		writeFile(t, dir, ".github/workflows/two.yml", workflow("staging"))
+	})
+	tests := []struct {
+		name, reveal, private, heading string
+	}{
+		{"revealed", "true", "true", "### Secret `DB_PASSWORD` (environment `staging`) — 2 consumer(s)\n"},
+		{"masked", "false", "true", "### secret (masked) — 2 consumer(s)\n"},
+		{"public", "true", "false", "### secret (masked) — 2 consumer(s)\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := runEntrypoint(t, pr, map[string]string{"KEYSPAN_REVEAL_NAMES": tt.reveal, "KEYSPAN_IS_PRIVATE": tt.private})
+
+			mustSucceed(t, res)
+			if strings.Count(res.summary, "###") != 1 || !strings.Contains(res.summary, tt.heading) {
+				t.Errorf("want the single heading %q:\n%s", tt.heading, res.summary)
+			}
+			if tt.name != "revealed" && strings.Contains(res.output+res.summary, "staging") {
+				t.Errorf("the masked report names the environment:\n%s", res.output)
+			}
+		})
+	}
+}

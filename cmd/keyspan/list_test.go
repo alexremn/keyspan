@@ -99,7 +99,7 @@ func TestListJSONHasAllFieldsAndEmptyIsArray(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &items); err != nil {
 		t.Fatalf("unmarshal %q: %v", out, err)
 	}
-	want := map[string]any{"id": "id-b", "name": "BETA", "surface": "", "repo": "", "namespace": "", "consumers": float64(2)}
+	want := map[string]any{"id": "id-b", "name": "BETA", "surface": "", "repo": "", "namespace": "", "environment": "", "consumers": float64(2)}
 	if len(items) != 1 || len(items[0]) != len(want) {
 		t.Fatalf("items = %v", items)
 	}

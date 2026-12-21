@@ -25,7 +25,11 @@ type humanRenderer struct{}
 // its confidence band, its repo when the consumers span several, and a one-line
 // provenance. Locations are omitted unless opts.IncludeLocations (redaction-safe default).
 func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error {
-	if _, err := fmt.Fprintf(w, "%s\n", h.color(opts, ansiBold, escapeText(r.Start.Name))); err != nil {
+	title := h.color(opts, ansiBold, escapeText(r.Start.Name))
+	if environment := r.Start.Attrs["environment"]; environment != "" {
+		title += " (environment " + escapeText(environment) + ")"
+	}
+	if _, err := fmt.Fprintln(w, title); err != nil {
 		return err
 	}
 	if len(r.Cluster) > 1 {
