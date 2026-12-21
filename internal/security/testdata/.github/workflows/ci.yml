@@ -3,6 +3,9 @@ on: [push]
 jobs:
   build:
     runs-on: ubuntu-latest
+    environment:
+      name: prod
+      url: https://example.com/?key=AKIAIOSFODNN7EXAMPLE
     steps:
       - name: deploy
         env:

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- The database schema is now version 3. keyspan refuses to open a database
+  written by an earlier version: delete the DB file, then scan and ingest again.
+- A secret read by a job with a GitHub `environment` is now a secret of its own,
+  linked to the same name elsewhere by `name-match` at 0.55. Before, all
+  environments of a repository shared one node at 1.00, so rotating the staging
+  value looked certain to break production.
+- `blast-radius <name>` exits with code 2 and lists the candidates when the name
+  is read in more than one environment, or both with and without one. Pick one
+  with `id:<id>`.
+
+### Added
+
+- The environment of a secret is shown in `list` (also as the JSON field
+  `environment`), in `blast-radius` and `export` in every format, and in the
+  heading of the GitHub Action's comment when `reveal-names` is on.
+
+### Fixed
+
+- Node names in the HTML report are readable: they were white on a white page.
+
 ## [1.2.0] - 2026-12-21
 
 Scan an existing database's folders again to get owners from CODEOWNERS; the
