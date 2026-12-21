@@ -176,3 +176,41 @@ func TestExportCommandWritesToOutFile(t *testing.T) {
 		t.Fatalf("--out file missing HTML doctype")
 	}
 }
+
+func TestOutTightensAnExistingFileTo0600(t *testing.T) {
+	for _, cmd := range []string{"blast-radius", "export"} {
+		t.Run(cmd, func(t *testing.T) {
+			// Arrange: a report file another tool left readable by everyone.
+			dir := t.TempDir()
+			dbPath := filepath.Join(dir, "keyspan.db")
+			ref := exportSeedDB(t, dbPath)
+			outPath := filepath.Join(dir, "report.json")
+			if err := os.WriteFile(outPath, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(outPath, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { flagOut, flagExportRef = "", "" })
+			args := []string{cmd, ref}
+			if cmd == "export" {
+				args = []string{cmd, "--ref", ref}
+			}
+
+			// Act
+			err := scanInto(t, dbPath, append(args, "--out", outPath)...)
+
+			// Assert
+			if err != nil {
+				t.Fatalf("%s --out: %v", cmd, err)
+			}
+			info, err := os.Stat(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o600 {
+				t.Errorf("mode = %v, want 0600", got)
+			}
+		})
+	}
+}

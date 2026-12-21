@@ -88,6 +88,11 @@ func exportWriter(cmd *cobra.Command, out string) (io.Writer, func(), error) {
 	if err != nil {
 		return nil, func() {}, err
 	}
+	// An existing file keeps its mode on open; tighten it like a new one.
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, func() {}, fmt.Errorf("chmod --out file: %w", err)
+	}
 	return f, func() { _ = f.Close() }, nil
 }
 
