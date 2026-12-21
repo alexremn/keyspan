@@ -2,7 +2,10 @@
 
 package scan
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 var (
 	// exprRe matches one `${{ ... }}` expression and captures its body. A `}}`
@@ -12,8 +15,9 @@ var (
 	// secretRefRe matches `secrets.NAME` or `secrets['NAME']` in an expression body.
 	secretRefRe = regexp.MustCompile(`(?i)(?:^|[^\w.-])secrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_-]*)|\[\s*'([^']+)'\s*\])`)
 
-	// envExprRe matches a single `${{ env.NAME }}` expression and captures NAME.
-	envExprRe = regexp.MustCompile(`\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}`)
+	// literalOrEnvRe matches, left to right, a quoted literal or a use of the env
+	// context, `env.NAME` or `env['NAME']`, and captures NAME.
+	literalOrEnvRe = regexp.MustCompile(`'(?:[^']|'')*'|(?:^|[^\w.-])(?i:env)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_-]*)|\[\s*'([^']+)'\s*\])`)
 
 	// literalOrRefRe matches, left to right, a quoted literal ('' escapes a quote)
 	// or a secret reference. A literal is matched first, so a reference inside one
@@ -72,17 +76,30 @@ func usesAllSecrets(v any) bool {
 	return found
 }
 
-// envRefs returns the distinct secrets that v reaches through one hop of
-// `${{ env.KEY }}`, where env maps each KEY to the secrets it is built from.
-func envRefs(v any, env map[string][]string) []string {
-	found := map[string]bool{}
-	walkStrings(v, func(text string) {
-		for _, ref := range envExprRe.FindAllStringSubmatch(text, -1) {
-			for _, secretName := range env[ref[1]] {
-				found[secretName] = true
-			}
+// envRefs returns the distinct secrets that the expressions in step reach through
+// one hop of env.KEY, where env maps each KEY to the secrets it is built from. An
+// if: is an expression without the braces too.
+func envRefs(step map[string]any, env map[string][]string) []string {
+	keys := map[string]bool{}
+	add := func(expr string) {
+		for _, ref := range literalOrEnvRe.FindAllStringSubmatch(expr, -1) {
+			keys[ref[1]+ref[2]] = true
+		}
+	}
+	walkStrings(step, func(text string) {
+		for _, expr := range exprRe.FindAllStringSubmatch(text, -1) {
+			add(expr[1])
 		}
 	})
+	if cond, _ := step["if"].(string); !strings.Contains(cond, "${{") {
+		add(cond)
+	}
+	found := map[string]bool{}
+	for key := range keys {
+		for _, secretName := range env[key] {
+			found[secretName] = true
+		}
+	}
 	return sortedKeys(found)
 }
 

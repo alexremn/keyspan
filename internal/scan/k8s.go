@@ -30,6 +30,7 @@ var workloadKinds = map[string]bool{
 	"CronJob":     true,
 	"Job":         true,
 	"Pod":         true,
+	"ReplicaSet":  true,
 }
 
 // k8sScanner walks a root for *.yaml/*.yml manifests, streaming-decodes every
@@ -37,8 +38,13 @@ var workloadKinds = map[string]bool{
 // injects/mounts/pulls/syncs/owned_by edges. It reads KEY NAMES ONLY and never
 // decodes secret data:/stringData: values unless FingerprintInline is set.
 type k8sScanner struct {
-	opts ScanOptions
+	opts   ScanOptions
+	mounts int // mounts edges emitted by the current Scan
 }
+
+// maxK8sMounts bounds a scan: a manifest of a few KB can multiply its containers
+// by the Secrets of a volume they all mount. 111 real workloads have 15 in all.
+const maxK8sMounts = 50000
 
 func newK8sScanner(opts ScanOptions) *k8sScanner {
 	return &k8sScanner{opts: opts}
@@ -49,6 +55,7 @@ func (s *k8sScanner) Name() string { return "k8s" }
 func (s *k8sScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
 	var nodes []graph.Node
 	var edges []graph.Edge
+	s.mounts = 0
 
 	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		rel, relErr := filepath.Rel(root, path)
@@ -125,15 +132,30 @@ func (s *k8sScanner) scanFile(path, rel string) ([]graph.Node, []graph.Edge) {
 			s.opts.warn(rel, "not valid YAML")
 			break
 		}
-		doc, ok := raw.(map[string]any)
-		if !ok {
-			continue
+		for _, doc := range manifests(raw, nil) {
+			dn, de := s.dispatch(doc, rel)
+			nodes = append(nodes, dn...)
+			edges = append(edges, de...)
 		}
-		dn, de := s.dispatch(doc, rel)
-		nodes = append(nodes, dn...)
-		edges = append(edges, de...)
 	}
 	return nodes, edges
+}
+
+// manifests appends to out the manifests in a YAML document: the document, or the
+// items of a List, as kubectl get -o yaml writes them.
+func manifests(raw any, out []map[string]any) []map[string]any {
+	doc, ok := raw.(map[string]any)
+	if !ok {
+		return out
+	}
+	if doc["kind"] != "List" {
+		return append(out, doc)
+	}
+	items, _ := doc["items"].([]any)
+	for _, item := range items {
+		out = manifests(item, out)
+	}
+	return out
 }
 
 // dispatch routes a single decoded manifest by its kind.
@@ -157,10 +179,11 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 	ns := metaNamespace(doc)
 	name := metaName(doc)
 	spec := podSpec(doc, kind)
-	containers := podContainers(doc, kind)
-	if spec == nil || len(containers) == 0 {
+	containers := containerMaps(spec, "containers")
+	if len(containers) == 0 {
 		return nil, nil
 	}
+	containers = append(containers, containerMaps(spec, "initContainers")...)
 
 	loc := graph.Location{File: rel, Surface: "k8s"}
 	var nodes []graph.Node
@@ -173,9 +196,10 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 		}
 	}
 
-	// Pod-level secret references (imagePullSecrets, volumes) attach to the first
-	// container so they always have a valid Consumer source.
+	// References of the pod itself (imagePullSecrets, a volume that no container
+	// mounts) attach to the first container so they always have a Consumer source.
 	firstConsumerID := ""
+	mountedBy := map[string][]string{} // volume name -> consumers
 
 	for i, c := range containers {
 		cName, _ := c["name"].(string)
@@ -183,6 +207,9 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 		nodes = append(nodes, consumer)
 		if i == 0 {
 			firstConsumerID = consumer.ID
+		}
+		for volume := range mountedVolumes(c) {
+			mountedBy[volume] = append(mountedBy[volume], consumer.ID)
 		}
 		if ns != "" {
 			owner, oe := ownerEdge(consumer.ID, ns)
@@ -192,7 +219,23 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 		link(consumer.ID, envSecretKeyRefs(c), graph.EdgeInjects, "secretKeyRef")       // env[].valueFrom.secretKeyRef
 		link(consumer.ID, envFromSecretRefs(c), graph.EdgeInjects, "envFrom.secretRef") // envFrom[].secretRef
 	}
-	link(firstConsumerID, volumeSecrets(spec), graph.EdgeMounts, "volume.secret")     // volumes[].secret.secretName
+	volumes, _ := spec["volumes"].([]any)
+	for _, v := range volumes {
+		volume, _ := v.(map[string]any)
+		name, _ := volume["name"].(string)
+		consumers := mountedBy[name]
+		if len(consumers) == 0 {
+			consumers = []string{firstConsumerID}
+		}
+		secrets := volumeSecrets(volume) // volumes[].secret, volumes[].projected
+		for _, consumerID := range consumers {
+			if s.mounts += len(secrets); s.mounts > maxK8sMounts {
+				s.opts.warn(rel, fmt.Sprintf("over %d mounts of Secrets in this scan; the rest are ignored", maxK8sMounts))
+				break
+			}
+			link(consumerID, secrets, graph.EdgeMounts, "volume.secret")
+		}
+	}
 	link(firstConsumerID, imagePullSecrets(spec), graph.EdgePulls, "imagePullSecret") // imagePullSecrets[].name, lower signal
 
 	return nodes, edges
@@ -295,18 +338,31 @@ func envFromSecretRefs(c map[string]any) []string {
 	return out
 }
 
-// volumeSecrets returns secret names from spec.volumes[].secret.secretName.
-func volumeSecrets(spec map[string]any) []string {
+// volumeSecrets returns the secrets a pod volume holds: secret.secretName and
+// projected.sources[].secret.name.
+func volumeSecrets(volume map[string]any) []string {
 	var out []string
-	vols, _ := spec["volumes"].([]any)
-	for _, v := range vols {
-		vm, ok := v.(map[string]any)
-		if !ok {
-			continue
-		}
-		sec, _ := vm["secret"].(map[string]any)
-		if n, _ := sec["secretName"].(string); n != "" {
+	if n, _ := mapAt(volume, "secret")["secretName"].(string); n != "" {
+		out = append(out, n)
+	}
+	sources, _ := mapAt(volume, "projected")["sources"].([]any)
+	for _, src := range sources {
+		m, _ := src.(map[string]any)
+		if n, _ := mapAt(m, "secret")["name"].(string); n != "" {
 			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// mountedVolumes returns the names of the volumes a container mounts.
+func mountedVolumes(c map[string]any) map[string]bool {
+	out := map[string]bool{}
+	mounts, _ := c["volumeMounts"].([]any)
+	for _, mount := range mounts {
+		m, _ := mount.(map[string]any)
+		if n, _ := m["name"].(string); n != "" {
+			out[n] = true
 		}
 	}
 	return out
@@ -350,8 +406,8 @@ func (s *k8sScanner) scanSecret(doc map[string]any, _ string) ([]graph.Node, []g
 // over data for the same key, as in Kubernetes. The credential is the value of
 // the first key, by name, that names a password, secret or token, else a key
 // that is not public; else the only value of a Secret with one key, unless that
-// key names a user or a place. A shared username or host must not link two
-// Secrets. Placeholders are never used. Raw values are discarded (§4.4).
+// key is public or names a user or a place. A shared username, host or public key
+// must not link two Secrets. Placeholders are never used. Raw values are discarded (§4.4).
 func (s *k8sScanner) fingerprintInlineSecret(doc map[string]any) string {
 	keys := map[string]bool{}
 	values := map[string]string{}
@@ -379,7 +435,7 @@ func (s *k8sScanner) fingerprintInlineSecret(doc map[string]any) string {
 			}
 		}
 	}
-	if len(keys) != 1 || len(sorted) != 1 || namesWhoOrWhere(sorted[0]) || isPlaceholder(values[sorted[0]]) {
+	if len(keys) != 1 || len(sorted) != 1 || notSecret(sorted[0]) || isPlaceholder(values[sorted[0]]) {
 		return ""
 	}
 	return normalize.Fingerprint(s.opts.Salt, values[sorted[0]])
@@ -397,12 +453,18 @@ var secretEndings = []string{"password", "passwd", "passphrase", "pwd", "secret"
 	"privatekey", "credential", "credentials", "dsn", "webhook"}
 
 // publicWords mark a key whose value is not secret, such as a public key, a
-// reCAPTCHA site key or a KMS key ARN.
-var publicWords = map[string]bool{"public": true, "site": true, "kms": true, "arn": true}
+// reCAPTCHA site key or a KMS key ARN. publicEndings are the same for a key
+// written as one word, compared as secretEndings are.
+var (
+	publicWords   = map[string]bool{"public": true, "pub": true, "site": true, "kms": true, "arn": true}
+	publicEndings = []string{"publickey", "pubkey", "sitekey", "kmskey"}
+)
 
-// whoOrWhereEndings end a key that names a user or a place, not a credential.
-var whoOrWhereEndings = []string{"user", "name", "login", "email", "host", "url", "uri",
-	"port", "endpoint", "region", "address"}
+// openEndings end a key that names a user or a place, or holds certificates or
+// public host keys.
+var openEndings = []string{"user", "name", "login", "email", "host", "url", "uri",
+	"port", "endpoint", "region", "address", "crt", "cert", "certificate",
+	"capem", "cabundle", "knownhosts"}
 
 // credentialRank says whether a Secret key names a password, secret or token
 // (credentialSecret), another key (credentialKey), or no credential.
@@ -414,16 +476,25 @@ func credentialRank(key string) int {
 	if !strings.HasSuffix(k, "key") && !strings.HasSuffix(k, "auth") {
 		return credentialNone
 	}
-	for _, w := range wordRe.FindAllString(key, -1) {
-		if publicWords[strings.ToLower(w)] {
-			return credentialNone
-		}
+	if isPublic(key) {
+		return credentialNone
 	}
 	return credentialKey
 }
 
-func namesWhoOrWhere(key string) bool {
-	return hasAnySuffix(strings.ToLower(nonAlnum.ReplaceAllString(key, "")), whoOrWhereEndings)
+// isPublic reports whether key names a public key or the ID of a key.
+func isPublic(key string) bool {
+	for _, w := range wordRe.FindAllString(key, -1) {
+		if publicWords[strings.ToLower(w)] {
+			return true
+		}
+	}
+	return hasAnySuffix(strings.ToLower(nonAlnum.ReplaceAllString(key, "")), publicEndings)
+}
+
+// notSecret reports whether key names something other than a credential.
+func notSecret(key string) bool {
+	return isPublic(key) || hasAnySuffix(strings.ToLower(nonAlnum.ReplaceAllString(key, "")), openEndings)
 }
 
 var nonAlnum = regexp.MustCompile(`[^A-Za-z0-9]`)
@@ -469,6 +540,9 @@ func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph
 	}
 	target, _ := spec["target"].(map[string]any)
 	targetName, _ := target["name"].(string)
+	if targetName == "" {
+		targetName = metaName(doc) // the default in ESO
+	}
 	if targetName == "" {
 		// No materialized Secret to pivot on; nothing structural to emit.
 		return nil, nil
@@ -599,15 +673,9 @@ func (s *k8sScanner) secretNode(ns, name string) graph.Node {
 	}
 }
 
-// podContainers returns the container maps for a workload, navigating the
-// kind-specific path to the pod spec (CronJob nests under jobTemplate, Pod is
-// a bare spec, the rest sit under template.spec).
-func podContainers(doc map[string]any, kind string) []map[string]any {
-	spec := podSpec(doc, kind)
-	if spec == nil {
-		return nil
-	}
-	raw, _ := spec["containers"].([]any)
+// containerMaps returns the containers under key in a pod spec.
+func containerMaps(spec map[string]any, key string) []map[string]any {
+	raw, _ := spec[key].([]any)
 	var out []map[string]any
 	for _, c := range raw {
 		if cm, ok := c.(map[string]any); ok {
@@ -631,7 +699,7 @@ func podSpec(doc map[string]any, kind string) map[string]any {
 		jtSpec, _ := jt["spec"].(map[string]any)
 		tmpl, _ := jtSpec["template"].(map[string]any)
 		return mapAt(tmpl, "spec")
-	default: // Deployment, StatefulSet, DaemonSet, Job
+	default: // Deployment, StatefulSet, DaemonSet, ReplicaSet, Job
 		tmpl, _ := spec["template"].(map[string]any)
 		return mapAt(tmpl, "spec")
 	}

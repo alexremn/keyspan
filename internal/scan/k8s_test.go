@@ -465,6 +465,18 @@ func TestInlineFingerprintPicksTheCredential(t *testing.T) {
 		{"only a username", nil, map[string]string{"username": "admin"}, ""},
 		{"only a url", nil, map[string]string{"database-url": "postgres://db"}, ""},
 		{"an empty key still counts", nil, map[string]string{"host": "", "value": "v-1"}, ""},
+		{"public key in one word", nil, map[string]string{"sshpublickey": "pub", "note": "n"}, ""},
+		{"pub key", nil, map[string]string{"ssh_pub_key": "pub", "note": "n"}, ""},
+		{"site key in one word", nil, map[string]string{"recaptchasitekey": "s", "note": "n"}, ""},
+		{"only a public key", nil, map[string]string{"ssh-publickey": "pub"}, ""},
+		{"only a pub file", nil, map[string]string{"id_rsa.pub": "pub"}, ""},
+		{"only a ca certificate", nil, map[string]string{"ca.crt": "cert"}, ""},
+		{"kms key in one word", nil, map[string]string{"kmskey": "arn", "note": "n"}, ""},
+		{"only known hosts", nil, map[string]string{"known_hosts": "github.com ssh-ed25519 A"}, ""},
+		{"only a ca pem", nil, map[string]string{"ca.pem": "cert"}, ""},
+		{"only a ca bundle", nil, map[string]string{"ca-bundle": "cert"}, ""},
+		{"only a tls pem", nil, map[string]string{"tls.pem": "k-1"}, "k-1"},
+		{"only a ca key", nil, map[string]string{"ca.key": "k-1"}, "k-1"},
 	}
 	salt := []byte("0123456789abcdef0123456789abcdef")
 	for _, tt := range tests {
