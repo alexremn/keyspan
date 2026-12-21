@@ -4,8 +4,10 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -629,5 +631,55 @@ func TestReplaceSourcesFailureLeavesDBUnchanged(t *testing.T) {
 	}
 	if key, _ := s.SourceKey(srcB.Label); key != "" {
 		t.Errorf("source %q recorded after a failed write", srcB.Label)
+	}
+}
+
+// Deleting a row in SQLite can leave its bytes in the file, and a user who
+// shares the DB file would share the names a rescan had removed.
+func TestReplacedRowsLeaveNoTraceInTheFile(t *testing.T) {
+	// Arrange
+	const marker = "ZZMARK"
+	path := storeTempDB(t)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	runID, err := s.BeginRun("scan", []string{"x"})
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	var nodes []graph.Node
+	for i := range 300 {
+		nodes = append(nodes, storeSecretNode(fmt.Sprintf("%s-%d", marker, i), ""))
+	}
+	if err := storeReplace(s, runID, srcA, nodes, nil); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if n := len(storeLoad(t, s).Nodes()); n != len(nodes) {
+		t.Fatalf("stored %d nodes, want %d", n, len(nodes))
+	}
+
+	// Act
+	if err := storeReplace(s, runID, srcA, nil, nil); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Assert
+	files, err := filepath.Glob(path + "*")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("Glob = %v, %v", files, err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := bytes.Count(data, []byte(marker)); n != 0 {
+			t.Errorf("%s still holds %d copies of a deleted name", filepath.Base(f), n)
+		}
 	}
 }
