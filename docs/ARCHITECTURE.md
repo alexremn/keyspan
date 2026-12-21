@@ -94,9 +94,10 @@ recomputes correlation over the current graph.
   `GITHUB_*` names never get an environment, as GitHub reserves them. A secret
   in a workflow-level `env` is read once in each environment of the workflow's
   jobs, as the runner evaluates it in every job; jobs that call a reusable
-  workflow have no `env` and do not count. A job whose environment text is over
-  1,000 characters is skipped, and a scan stops at 50,000 references to GitHub
-  secrets, each with a warning.
+  workflow have no `env` and do not count. An environment
+  text over about 500 characters is shortened and kept apart per job. A
+  scan stops at 50,000 references to GitHub secrets with a warning, and the
+  Action's comment then says that it is incomplete.
 - **Known limit:** a workflow does not show whether an environment defines a
   secret, so keyspan does not say which value a job gets: equal names in the
   environments and in the repository are linked by `name-match` at 0.55.

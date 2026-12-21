@@ -615,28 +615,36 @@ jobs:
 	}
 }
 
-// GitHub allows 255 characters in a name. The text goes on every secret, so a
-// huge one would fill the memory and the database.
-func TestGHAScannerSkipsAnOverlongEnvironment(t *testing.T) {
-	for length, want := range map[int]int{maxEnvironmentLen: 1, maxEnvironmentLen + 1: 0} {
-		nodes, edges, warnings := ghaScanFiles(t, map[string]string{"ci.yml": `
-env: {T: "${{ secrets.S }}"}
-jobs:
-  j: {environment: ` + strings.Repeat("e", length) + `, steps: [{run: "x ${{ env.T }}"}]}
-  k: {environment: ` + strings.Repeat("e", length) + `, steps: []}
-`})
-		if got := len(ghaSecretIDs(nodes)); got != want {
-			t.Errorf("%d characters: %d secrets, want %d: %.200q", length, got, want, ghaReads(nodes, edges))
-		}
-		wantWarnings := []string{}
-		if want == 0 {
-			wantWarnings = []string{
-				".github/workflows/ci.yml: a job's environment name is too long; its secrets are ignored",
+// The text goes on every secret, so a huge one would fill the memory and the
+// database. The secrets are still reported: GitHub runs a padded expression, so
+// dropping them would hide what a pull request reads.
+func TestGHAScannerShortensAnOverlongEnvironment(t *testing.T) {
+	pad := strings.Repeat("e", 5000)
+	job := func(name, environment string) string {
+		// "? key" as YAML limits other keys to 1024 characters.
+		return "  ? " + name + "\n  : {environment: \"" + environment + "\", steps: [{run: \"x ${{ env.T }}\"}]}\n"
+	}
+	tests := map[string]string{
+		"name":       job("a", pad+"1") + job("b", pad+"2"),
+		"expression": job("a", "${{ 'production' || '"+pad+"1' }}") + job("b", "${{ 'production' || '"+pad+"2' }}"),
+		"job":        job("a"+pad+"1", "${{ matrix.e }}") + job("a"+pad+"2", "${{ matrix.e }}"),
+	}
+	for name, jobs := range tests {
+		t.Run(name, func(t *testing.T) {
+			nodes, _, _ := ghaScanFiles(t, map[string]string{"ci.yml": "env: {T: \"${{ secrets.S }}\"}\njobs:\n" + jobs})
+			shown := map[string]bool{}
+			for _, n := range nodes {
+				if n.Type == graph.NodeSecret {
+					shown[n.Attrs["environment"]] = true
+					if got := len(n.Attrs["environment"]); got > maxEnvironmentLen {
+						t.Errorf("the environment has %d bytes, want at most %d", got, maxEnvironmentLen)
+					}
+				}
 			}
-		}
-		if !slices.Equal(warnings, wantWarnings) {
-			t.Errorf("%d characters: warnings = %q, want %q", length, warnings, wantWarnings)
-		}
+			if ids := ghaSecretIDs(nodes); len(ids) != 2 || len(shown) != 2 {
+				t.Errorf("%d secrets that show %d environments, want 2 and 2", len(ids), len(shown))
+			}
+		})
 	}
 }
 

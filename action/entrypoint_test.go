@@ -468,3 +468,44 @@ jobs:
 		t.Errorf("report lacks %q:\n%s", want, res.summary)
 	}
 }
+
+// Over the scanner's limit of references, later files are not read. The report
+// must say so, whether the flood is in the pull request or already in the repo.
+func TestEntrypointSaysWhenTheScanStoppedEarly(t *testing.T) {
+	var flood strings.Builder
+	flood.WriteString("env: {X: \"")
+	for i := range 10 {
+		fmt.Fprintf(&flood, "${{ secrets.GITHUB_A%d }}", i)
+	}
+	flood.WriteString("\"}\njobs:\n")
+	for i := range 5100 {
+		fmt.Fprintf(&flood, "  j%d: {environment: e%d}\n", i, i)
+	}
+	add := func(name, content string) func(string) {
+		return func(dir string) { writeFile(t, dir, ".github/workflows/"+name, content) }
+	}
+	const wanted = "on: push\njobs:\n  j: {steps: [{run: \"x ${{ secrets.REAL }}\"}]}\n"
+	tests := map[string]prRepo{
+		"flood in the pull request": newPR(t, nil, func(dir string) {
+			add("a.yml", flood.String())(dir)
+			add("z.yml", wanted)(dir)
+		}),
+		"flood in the repository": newPR(t, add("a.yml", flood.String()), add("z.yml", wanted)),
+	}
+	for name, pr := range tests {
+		t.Run(name, func(t *testing.T) {
+			res, calls := runWithFakeGH(t, pr, `[]`, nil)
+
+			mustSucceed(t, res)
+			if !strings.Contains(res.summary, "**This report is incomplete**") {
+				t.Errorf("the report does not say that it is incomplete:\n%.600s", res.summary)
+			}
+			if strings.Contains(res.summary, ":white_check_mark:") {
+				t.Errorf("an incomplete report has a check mark:\n%.600s", res.summary)
+			}
+			if n := countCalls(calls, "POST"); n != 1 {
+				t.Errorf("POSTs = %d, want 1", n)
+			}
+		})
+	}
+}
