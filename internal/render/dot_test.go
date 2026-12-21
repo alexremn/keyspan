@@ -84,6 +84,29 @@ func TestRenderDOTEscapesQuotesInName(t *testing.T) {
 	}
 }
 
+func TestRenderDOTConnectsConsumersToOwners(t *testing.T) {
+	// Arrange: two consumers with one owner.
+	res := renderTestFixtureResult()
+	second := res.Consumers[0]
+	second.Node.ID = "second"
+	res.Consumers = append(res.Consumers, second)
+
+	// Act
+	var buf bytes.Buffer
+	if err := (dotRenderer{}).Render(&buf, res, Options{}); err != nil {
+		t.Fatalf("Render returned error: %v", err)
+	}
+
+	// Assert
+	owner := res.Consumers[0].Owners[0].ID
+	for _, c := range res.Consumers {
+		line := "  \"" + c.Node.ID + "\" -> \"" + owner + "\" [label=\"owned by\", style=dotted];\n"
+		if n := strings.Count(buf.String(), line); n != 1 {
+			t.Errorf("%q appears %d times, want 1:\n%s", line, n, buf.String())
+		}
+	}
+}
+
 func TestDotEscapeNeutralizesControlCharacters(t *testing.T) {
 	tests := []struct{ name, in, want string }{
 		{"carriage return", "a\rb", `a\rb`},

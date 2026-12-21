@@ -59,7 +59,7 @@ func (dotRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error 
 		b.WriteString("  \"" + id + "\" [label=\"" + dotEscape(n.Name) + "\", fillcolor=\"" + fill + "\"];\n")
 	}
 
-	// Edges from consumer chains.
+	// Edges from consumer chains, and from each consumer to its owners.
 	type edgeKey struct{ src, dst, typ string }
 	seen := map[edgeKey]bool{}
 	for _, c := range r.Consumers {
@@ -70,6 +70,9 @@ func (dotRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error 
 			}
 			seen[k] = true
 			b.WriteString("  \"" + e.Src + "\" -> \"" + e.Dst + "\" [" + dotEdgeAttrs(e, opts) + "];\n")
+		}
+		for _, o := range c.Owners {
+			b.WriteString("  \"" + c.Node.ID + "\" -> \"" + o.ID + "\" [label=\"owned by\", style=dotted];\n")
 		}
 	}
 
