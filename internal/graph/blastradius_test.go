@@ -543,3 +543,133 @@ func TestEqualBottlenecksExpandScannedSecretsFirst(t *testing.T) {
 		t.Errorf("chain = %v, want start ~ x ~ end", brChainIDs(chain))
 	}
 }
+
+// brChain links the backend key part to the Kubernetes Secret whole built from it.
+func brChain(part, whole Node) Edge {
+	e := brCorrelate(part, whole, ConfReferenceChain)
+	e.Provenance.RuleID = RuleReferenceChain
+	return e
+}
+
+func TestBlastRadiusOfOneBackendKeyLeavesOutTheOtherKeysOfItsSecret(t *testing.T) {
+	// Arrange: secret one is built from keys a and b, secret two from b only.
+	a, b, one, two := brSecret("a", ""), brSecret("b", ""), brSecret("one", ""), brSecret("two", "")
+	useOne, useTwo := brConsumer("use-one"), brConsumer("use-two")
+	g := brGraph([]Node{a, b, one, two, useOne, useTwo}, []Edge{
+		brChain(a, one), brChain(b, one), brChain(b, two),
+		brStructural(useOne, one, EdgeInjects), brStructural(useTwo, two, EdgeInjects),
+	})
+	tests := []struct {
+		name  string
+		start Node
+		want  []Node
+	}{
+		{"a key of one secret", a, []Node{useOne}},
+		{"a key of both secrets", b, []Node{useOne, useTwo}},
+		{"a secret, and what shares any of its keys", one, []Node{useOne, useTwo}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Act
+			got := brConsumerIDs(g.BlastRadius(tt.start.ID, DefaultMinConfidence))
+
+			// Assert
+			if len(got) != len(tt.want) {
+				t.Errorf("got %d consumers, want %d", len(got), len(tt.want))
+			}
+			for _, c := range tt.want {
+				if _, ok := got[c.ID]; !ok {
+					t.Errorf("missing consumer %s", c.Name)
+				}
+			}
+		})
+	}
+}
+
+func TestAKeyReachedInTwoWaysStillLeadsToItsOtherSecrets(t *testing.T) {
+	// Arrange: a reaches key b through their secret at 0.90, which must not go
+	// on to secret two, and by an equal name at 0.55, which must.
+	a, b, one, two := brSecret("a", ""), brSecret("b", ""), brSecret("one", ""), brSecret("two", "")
+	useOne, useTwo := brConsumer("use-one"), brConsumer("use-two")
+	named := brCorrelate(a, b, ConfNameMatch)
+	named.Provenance.RuleID = RuleNameMatch
+	g := brGraph([]Node{a, b, one, two, useOne, useTwo}, []Edge{
+		brChain(a, one), brChain(b, one), brChain(b, two), named,
+		brStructural(useOne, one, EdgeInjects), brStructural(useTwo, two, EdgeInjects),
+	})
+
+	// Act
+	hits := brConsumerIDs(g.BlastRadius(a.ID, DefaultMinConfidence))
+
+	// Assert
+	if got := hits[useOne.ID].Confidence; got != ConfReferenceChain {
+		t.Errorf("use-one confidence = %v, want %v", got, ConfReferenceChain)
+	}
+	hit := hits[useTwo.ID]
+	if hit.Confidence != ConfNameMatch {
+		t.Errorf("use-two confidence = %v, want %v", hit.Confidence, ConfNameMatch)
+	}
+	want := []string{named.ID, EdgeID(b.ID, two.ID, EdgeCorrelates), EdgeID(useTwo.ID, two.ID, EdgeInjects)}
+	if got := brChainIDs(hit.Chain); !slices.Equal(got, want) {
+		t.Errorf("use-two chain = %v, want %v", got, want)
+	}
+}
+
+func TestAKeyNamedLikeItsSecretDoesNotLeadToItsOtherKeys(t *testing.T) {
+	// Arrange: secret db is built from keys db and other. The key and the secret
+	// have one name, linked directly or through a third secret of that name.
+	key, other, whole, third := brSecret("key-db", ""), brSecret("other", ""), brSecret("db", ""), brSecret("third-db", "")
+	useDB, useOther := brConsumer("use-db"), brConsumer("use-other")
+	unrelated := brSecret("only-other", "")
+	links := map[string][]Edge{
+		"secret is the hub": {brCorrelate(whole, key, ConfNameMatch), brCorrelate(whole, third, ConfNameMatch)},
+		"key is the hub":    {brCorrelate(key, third, ConfNameMatch)},
+		"third is the hub":  {brCorrelate(third, key, ConfNameMatch), brCorrelate(third, whole, ConfNameMatch)},
+	}
+	for name, named := range links {
+		g := brGraph([]Node{key, other, whole, third, unrelated, useDB, useOther}, append([]Edge{
+			brChain(key, whole), brChain(other, whole), brChain(other, unrelated),
+			brStructural(useDB, whole, EdgeInjects), brStructural(useOther, unrelated, EdgeInjects),
+		}, named...))
+		for _, tt := range []struct {
+			start     Node
+			wantDB    float64
+			wantOther float64 // 0 for not reached
+		}{
+			{key, ConfReferenceChain, 0},
+			{third, ConfNameMatch, 0},
+			{whole, 1, ConfReferenceChain},
+		} {
+			t.Run(name+" from "+tt.start.Name, func(t *testing.T) {
+				hits := brConsumerIDs(g.BlastRadius(tt.start.ID, 0))
+				if got := hits[useDB.ID].Confidence; got != tt.wantDB {
+					t.Errorf("use-db confidence = %v, want %v", got, tt.wantDB)
+				}
+				if got := hits[useOther.ID].Confidence; got != tt.wantOther {
+					t.Errorf("use-other confidence = %v, want %v", got, tt.wantOther)
+				}
+			})
+		}
+	}
+}
+
+func TestAKeyDoesNotLeadToTheKeysOfANamesakeOfItsSecret(t *testing.T) {
+	// Arrange: prod is built from a; its namesake staging from b.
+	a, b, prod, staging := brSecret("a", ""), brSecret("b", ""), brSecret("prod", ""), brSecret("staging", "")
+	useB := brConsumer("use-b")
+	g := brGraph([]Node{a, b, prod, staging, useB}, []Edge{
+		brChain(a, prod), brChain(b, staging), brCorrelate(prod, staging, ConfNameMatch),
+		brStructural(useB, b, EdgeReferences),
+	})
+
+	// Act
+	fromKey, fromSecret := g.BlastRadius(a.ID, 0), g.BlastRadius(prod.ID, 0)
+
+	// Assert: staging is a guess for both; only the secret itself goes on to b.
+	if !brClusterHas(fromKey, staging.ID) || brClusterHas(fromKey, b.ID) {
+		t.Errorf("cluster of a has staging %v, b %v; want true, false", brClusterHas(fromKey, staging.ID), brClusterHas(fromKey, b.ID))
+	}
+	if got := brConsumerIDs(fromSecret)[useB.ID].Confidence; got != ConfNameMatch {
+		t.Errorf("use-b confidence from prod = %v, want %v", got, ConfNameMatch)
+	}
+}

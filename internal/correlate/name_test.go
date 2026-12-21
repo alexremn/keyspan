@@ -147,3 +147,40 @@ func TestCorrelateNameMatchLinksGroupAsStar(t *testing.T) {
 		t.Errorf("pairs connected above %v", graph.ConfNameMatch)
 	}
 }
+
+func TestNameMatchHubIsNotABackendKey(t *testing.T) {
+	// A key as the hub would give its link to the Secret built from it the same
+	// edge ID as reference-chain, which wins, and the name link would be lost.
+	node := func(id, surface, source string) graph.Node {
+		attrs := map[string]string{"surface": surface}
+		if source != "" {
+			attrs["name_source"] = source
+		}
+		return graph.Node{ID: id, Type: graph.NodeSecret, Name: "db", Attrs: attrs}
+	}
+	key, key2, secret, finding := node("1", "store", ""), node("2", "store", ""), node("3", "k8s", ""), node("0", "", "match")
+	for _, tt := range []struct {
+		name  string
+		nodes []graph.Node
+		want  string
+	}{
+		{"a secret before keys", []graph.Node{key, key2, secret, finding}, secret.ID},
+		{"a key before findings", []graph.Node{finding, key2, key}, key.ID},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := graph.New()
+			for _, n := range tt.nodes {
+				g.AddNode(n)
+			}
+			edges := nameMatch{}.Apply(g)
+			if len(edges) != len(tt.nodes)-1 {
+				t.Fatalf("got %d edges, want %d", len(edges), len(tt.nodes)-1)
+			}
+			for _, e := range edges {
+				if e.Src != tt.want {
+					t.Errorf("hub = %s, want %s", e.Src, tt.want)
+				}
+			}
+		})
+	}
+}
