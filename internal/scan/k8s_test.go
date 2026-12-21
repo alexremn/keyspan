@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -222,6 +223,44 @@ spec:
 	}
 	if !found {
 		t.Errorf("expected owned_by edge to ns:prod owner, got none")
+	}
+}
+
+func TestK8sScannerLinksEveryContainerToItsNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name, namespace string
+		want            map[string]bool
+	}{
+		{"namespace set", "  namespace: prod\n", map[string]bool{"prod/Deployment/api [api]": true, "prod/Deployment/api [sidecar]": true}},
+		{"no namespace", "", map[string]bool{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			dir := t.TempDir()
+			writeK8sFile(t, dir, "d.yaml", "kind: Deployment\nmetadata:\n  name: api\n"+tc.namespace+
+				"spec:\n  template:\n    spec:\n      containers:\n        - name: api\n        - name: sidecar\n")
+
+			// Act
+			nodes, edges, err := newK8sScanner(ScanOptions{}).Scan(context.Background(), dir)
+			if err != nil {
+				t.Fatalf("Scan error: %v", err)
+			}
+
+			// Assert
+			names := map[string]string{}
+			for _, n := range nodes {
+				names[n.ID] = n.Name
+			}
+			owned := map[string]bool{}
+			for _, e := range edges {
+				if e.Type == graph.EdgeOwnedBy && e.Dst == graph.NodeID(graph.NodeOwner, "ns:prod") {
+					owned[names[e.Src]] = true
+				}
+			}
+			if !reflect.DeepEqual(owned, tc.want) {
+				t.Errorf("consumers owned by prod = %v, want %v", owned, tc.want)
+			}
+		})
 	}
 }
 
