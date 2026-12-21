@@ -11,7 +11,6 @@ import (
 
 	"github.com/alexremn/keyspan/internal/graph"
 	"github.com/alexremn/keyspan/internal/render"
-	"github.com/alexremn/keyspan/internal/store"
 )
 
 // listItem is one secret in `list --format json`. The shape is an interface for
@@ -42,9 +41,9 @@ func runList(cmd *cobra.Command, _ []string) error {
 	if flagFormat != "human" && flagFormat != "json" {
 		return fmt.Errorf("%w: list supports --format human|json, not %q", errUsage, flagFormat)
 	}
-	st, err := store.Open(flagDB)
+	st, err := openExisting()
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return err
 	}
 	defer st.Close()
 	g, err := st.LoadGraph()

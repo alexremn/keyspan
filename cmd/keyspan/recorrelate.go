@@ -10,7 +10,6 @@ import (
 
 	"github.com/alexremn/keyspan/internal/correlate"
 	"github.com/alexremn/keyspan/internal/graph"
-	"github.com/alexremn/keyspan/internal/store"
 )
 
 // newRecorrelateCmd recomputes correlates edges over the current stored graph
@@ -22,9 +21,9 @@ func newRecorrelateCmd() *cobra.Command {
 		Short: "Recompute correlates edges over the current graph",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := store.Open(flagDB)
+			s, err := openExisting()
 			if err != nil {
-				return fmt.Errorf("open store: %w", err)
+				return err
 			}
 			defer s.Close()
 

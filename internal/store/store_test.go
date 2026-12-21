@@ -13,7 +13,9 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/alexremn/keyspan/internal/graph"
 )
@@ -794,4 +796,151 @@ func storeFileCount(t *testing.T, path, text string) (n int) {
 		n += bytes.Count(data, []byte(text))
 	}
 	return n
+}
+
+func TestOpenLeavesAnotherFileAlone(t *testing.T) {
+	// Another program's database, optionally still open with its schema in the WAL.
+	otherDB := func(pragmas string, stayOpen bool) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			db, err := sql.Open("sqlite", sqliteURI(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.SetMaxOpenConns(1)
+			if _, err := db.Exec(pragmas + "CREATE TABLE meta (id INTEGER); CREATE TABLE theirs (id INTEGER)"); err != nil {
+				t.Fatal(err)
+			}
+			if stayOpen {
+				t.Cleanup(func() { db.Close() })
+			} else if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tests := []struct {
+		name   string
+		create func(*testing.T, string)
+	}{
+		{"text", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("my notes"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"no version", otherDB("", false)},
+		{"another version", otherDB("PRAGMA user_version=7;", false)},
+		{"our version", otherDB(fmt.Sprintf("PRAGMA user_version=%d;", schemaVersion), false)},
+		{"closed WAL", otherDB("PRAGMA journal_mode=WAL;", false)},
+		{"schema in the WAL", otherDB("PRAGMA journal_mode=WAL;", true)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			path := filepath.Join(t.TempDir(), "other")
+			tt.create(t, path)
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Act
+			s, err := Open(path)
+
+			// Assert
+			if err == nil {
+				s.Close()
+				t.Fatal("Open accepted a file that is not a keyspan database")
+			}
+			if !strings.Contains(err.Error(), "not a keyspan database") || strings.Contains(err.Error(), "delete") {
+				t.Errorf("error = %q, want it to say what the file is not, and never to delete it", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) || info.Mode().Perm() != 0o644 {
+				t.Errorf("file changed: same content %v, mode %v", bytes.Equal(before, after), info.Mode().Perm())
+			}
+		})
+	}
+}
+
+func TestOpenRefusesAPipe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		s, err := Open(path)
+		if err == nil {
+			s.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Open accepted a pipe")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Open hangs on a pipe")
+	}
+}
+
+func TestOpenUsesAnExistingEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.db")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestOpenRecoversANewDBWhoseSchemaIsInTheWAL(t *testing.T) {
+	// Arrange: a copy taken before the first checkpoint, as after a crash.
+	src := filepath.Join(t.TempDir(), "src.db")
+	s, err := Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	crashed := filepath.Join(t.TempDir(), "crashed.db")
+	for _, suffix := range []string{"", "-wal"} {
+		content, err := os.ReadFile(src + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(crashed+suffix, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Act
+	again, err := Open(crashed)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer again.Close()
+	if !bytes.Equal(again.Salt(), s.Salt()) {
+		t.Error("the salt changed")
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -42,6 +43,9 @@ type Store struct {
 // WAL/FK/busy-timeout pragmas, single-writer, schema versioning, and a per-DB salt.
 // secure_delete overwrites deleted rows, so they do not stay readable in the file.
 func Open(path string) (*Store, error) {
+	if err := checkFile(path); err != nil {
+		return nil, err
+	}
 	if err := ensureFile(path); err != nil {
 		return nil, err
 	}
@@ -77,6 +81,46 @@ func sqliteURI(path string) string {
 		return "file://" + p
 	}
 	return "file:" + p
+}
+
+// checkFile refuses a file that is not a keyspan DB before anything changes its
+// mode or content. A missing or empty file is fine, and so is a DB without tables.
+func checkFile(path string) error {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read db file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%q is not a regular file", path)
+	}
+	if info.Size() == 0 {
+		return nil
+	}
+
+	// A read-only connection to a WAL DB creates a missing -wal file and leaves it
+	// behind. Without one all content is in the file itself, so it needs no WAL.
+	params := "?mode=ro&_pragma=busy_timeout(5000)"
+	if _, err := os.Stat(path + "-wal"); errors.Is(err, fs.ErrNotExist) {
+		params += "&immutable=1"
+	}
+	db, err := sql.Open("sqlite", sqliteURI(path)+params)
+	if err != nil {
+		return fmt.Errorf("open sqlite: %w", err)
+	}
+	defer db.Close()
+	var tables, ours int
+	err = db.QueryRow(`SELECT count(*), count(CASE WHEN name IN ('meta', 'runs', 'nodes', 'edges') THEN 1 END)
+		FROM sqlite_master WHERE type = 'table'`).Scan(&tables, &ours)
+	if err != nil {
+		return fmt.Errorf("%q is not a keyspan database, or cannot be read: %w", path, err)
+	}
+	if tables > 0 && ours < 4 {
+		return fmt.Errorf("%q is not a keyspan database", path)
+	}
+	return nil
 }
 
 // ensureFile creates the DB file with 0600 if it does not exist, else fixes perms.
