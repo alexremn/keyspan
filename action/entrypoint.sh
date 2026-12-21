@@ -48,7 +48,8 @@ fi
 
 # copy_changed_yaml copies the YAML files the PR adds or modifies under
 # KEYSPAN_PATH into $1, keeping their paths relative to KEYSPAN_PATH. It skips
-# symlinks, names with control characters and anything resolving outside.
+# symlinks, names with control characters and anything resolving outside, and
+# sets incomplete when it skips a workflow of KEYSPAN_PATH.
 copy_changed_yaml() {
   local tree="$1" top root path real rel
   top="$(git rev-parse --show-toplevel)"
@@ -59,8 +60,13 @@ copy_changed_yaml() {
       *.[yY][mM][lL] | *.[yY][aA][mM][lL]) ;;
       *) continue ;;
     esac
-    [[ "$path" == *[[:cntrl:]]* ]] && continue
-    [ -L "$top/$path" ] && continue
+    if [[ "$path" == *[[:cntrl:]]* ]] || [ -L "$top/$path" ]; then
+      if [[ "$top/$path" == "$root"/.github/workflows/* ]]; then
+        incomplete="true"
+        echo "keyspan: warning: a changed workflow is a symlink or has a control character in its name; not read" >&2
+      fi
+      continue
+    fi
     real="$(realpath -e -- "$top/$path" 2>/dev/null)" || continue
     case "$real" in "$root"/*) ;; *) continue ;; esac
     [ -f "$real" ] || continue
@@ -102,6 +108,7 @@ render_secret() {
 # --- secrets in the changed files ------------------------------------------
 # Scan only the changed files to learn which secrets they use, then query each
 # by ID against the full DB so correlations with unchanged files still count.
+incomplete="" # set when the report would not show every use of a secret
 mkdir "$work/tree"
 copy_changed_yaml "$work/tree"
 "$KEYSPAN_BIN" --db "$work/touched.db" scan --name "$KEYSPAN_NAME" "$work/tree" > /dev/null 2> "$work/scan.log"
@@ -109,7 +116,6 @@ copy_changed_yaml "$work/tree"
 # what it uses: every warning about one counts, unlike those about manifests, as
 # Helm templates are often not YAML. The full scan can stop at its limit and miss
 # other consumers.
-incomplete=""
 if grep -q 'warning: "\.github/workflows' "$work/scan.log" ||
   grep -q 'the rest are ignored' "$KEYSPAN_SCAN_LOG"; then
   incomplete="true"
@@ -158,7 +164,7 @@ if [ -n "$warning" ]; then
   md+="$warning"$'\n\n'
 fi
 if [ -n "$incomplete" ]; then
-  md+="> :warning: **This report is incomplete**: keyspan could not see every use of a secret. The warnings in the log of the \"Scan and ingest\" step say why."$'\n\n'
+  md+="> :warning: **This report is incomplete**: keyspan could not see every use of a secret. The warnings in the log of this job say why."$'\n\n'
 fi
 if [ -z "$sections$incomplete" ]; then
   md+="No secret surfaces touched by this PR diff. :white_check_mark:"$'\n'
