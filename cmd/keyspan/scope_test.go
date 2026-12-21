@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -548,6 +549,80 @@ func TestInlineSecretsLinkOnlyByCredential(t *testing.T) {
 				}
 				if got := strings.Contains(out, "fingerprint-match"); got != tt.linked {
 					t.Fatalf("linked by value = %v, want %v:\n%s", got, tt.linked, out)
+				}
+			}
+		})
+	}
+}
+
+func TestRotatingOneBackendKeyLeavesOutWorkloadsOfItsNeighbours(t *testing.T) {
+	// Arrange: one uses keys only-one and shared, two uses shared.
+	external := func(name, keys string) string {
+		return "---\nkind: ExternalSecret\nmetadata: {name: " + name + ", namespace: prod}\n" +
+			"spec: {secretStoreRef: {name: aws, kind: ClusterSecretStore}, data: [" + keys + "]}\n---\n" +
+			"kind: Deployment\nmetadata: {name: " + name + ", namespace: prod}\n" +
+			"spec: {template: {spec: {containers: [{name: app, envFrom: [{secretRef: {name: " + name + "}}]}]}}}\n"
+	}
+	db := scopeDB(t, scopeRepo(t, "shop", map[string]string{"k8s/all.yaml": external("one", "{remoteRef: {key: only-one}}, {remoteRef: {key: shared}}") +
+		external("two", "{remoteRef: {key: shared}}")}))
+	const one, two = "prod/Deployment/one [app]", "prod/Deployment/two [app]"
+	for key, want := range map[string]map[string]float64{"only-one": {one: 0.90}, "shared": {one: 0.90, two: 0.90}} {
+		t.Run(key, func(t *testing.T) {
+			// Act
+			id := scopeSecretID(t, db, key, func(scopeItem) bool { return true })
+			got := map[string]float64{}
+			for _, c := range scopeConsumers(t, db, id, "0") {
+				if c.Node.Name == one || c.Node.Name == two {
+					got[c.Node.Name] = c.Confidence
+				}
+			}
+
+			// Assert
+			if !maps.Equal(got, want) {
+				t.Errorf("workloads = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestAnswersDoNotDependOnTheRepoName(t *testing.T) {
+	// Arrange: IDs, and so every tie, change with the label. The key db has the
+	// name of the Secret built from it, and a workflow uses that name too.
+	external := func(name, keys string) string {
+		return "---\nkind: ExternalSecret\nmetadata: {name: " + name + ", namespace: prod}\n" +
+			"spec: {secretStoreRef: {name: aws}, data: [" + keys + "]}\n---\n" +
+			"kind: Deployment\nmetadata: {name: uses-" + name + ", namespace: prod}\n" +
+			"spec: {template: {spec: {containers: [{name: app, envFrom: [{secretRef: {name: " + name + "}}]}]}}}\n"
+	}
+	files := map[string]string{
+		"k8s/all.yaml": external("db", "{remoteRef: {key: db}}, {remoteRef: {key: other}}") +
+			external("only-other", "{remoteRef: {key: other}}"),
+		".github/workflows/w.yml": workflowUsing("DB"),
+	}
+	for i := range 12 {
+		label := fmt.Sprintf("r%d", i)
+		t.Run(label, func(t *testing.T) {
+			db := scopeDB(t, scopeRepo(t, label, files))
+			for _, start := range []struct {
+				surface, name string
+				want          map[string]float64
+			}{
+				{"store", "db", map[string]float64{"prod/Deployment/uses-db [app]": 0.90}},
+				{"gha", "DB", map[string]float64{"prod/Deployment/uses-db [app]": 0.55}},
+				{"k8s", "db", map[string]float64{"prod/Deployment/uses-db [app]": 1, "prod/Deployment/uses-only-other [app]": 0.90}},
+			} {
+				// Act
+				id := scopeSecretID(t, db, start.name, func(it scopeItem) bool { return it.Surface == start.surface })
+				got := map[string]float64{}
+				for _, c := range scopeConsumers(t, db, id, "0") {
+					if strings.Contains(c.Node.Name, "Deployment") {
+						got[c.Node.Name] = c.Confidence
+					}
+				}
+
+				// Assert
+				if !maps.Equal(got, start.want) {
+					t.Errorf("from the %s secret: workloads = %v, want %v", start.surface, got, start.want)
 				}
 			}
 		})

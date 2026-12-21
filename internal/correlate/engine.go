@@ -48,7 +48,7 @@ func Correlate(g *graph.Graph, opts Options) []graph.Edge {
 }
 
 // linkToLowest links every member of group to the member that ranks first
-// (graph.RanksBefore: a scanned secret, then the lowest ID). The widest-path
+// (isBetterHub: a scanned secret, then the lowest ID). The widest-path
 // search then joins every pair at the edge confidence, with n-1 edges instead
 // of one per pair.
 func linkToLowest(group []graph.Node, link func(hub, member graph.Node) graph.Edge) []graph.Edge {
@@ -57,7 +57,7 @@ func linkToLowest(group []graph.Node, link func(hub, member graph.Node) graph.Ed
 	}
 	hub := group[0]
 	for _, n := range group[1:] {
-		if graph.RanksBefore(n, hub) {
+		if isBetterHub(n, hub) {
 			hub = n
 		}
 	}
@@ -68,4 +68,16 @@ func linkToLowest(group []graph.Node, link func(hub, member graph.Node) graph.Ed
 		}
 	}
 	return edges
+}
+
+// isBetterHub is graph.RanksBefore, but puts a backend key after other scanned
+// secrets. With a key as the hub, its edge to a Kubernetes Secret built from it
+// would have the ID of their reference-chain edge and be dropped, so answers would
+// change with the IDs, which depend on the repo's name.
+func isBetterHub(a, b graph.Node) bool {
+	aKey, bKey := a.Attrs["surface"] == "store", b.Attrs["surface"] == "store"
+	if aKey != bKey && !graph.FromFinding(a) && !graph.FromFinding(b) {
+		return bKey
+	}
+	return graph.RanksBefore(a, b)
 }

@@ -119,22 +119,36 @@ func pickOne(matches []Node, what string) (string, []Node, error) {
 	}
 }
 
+// place is a secret in the widest-path search. chained is set once the path has
+// taken a reference-chain edge, between a backend key and a Kubernetes Secret
+// built from it. From then on it must not enter the keys of a Secret (see
+// BlastRadius).
+type place struct {
+	id      string
+	chained bool
+}
+
 // pathItem is a heap entry for the widest-path (maximin) search.
 type pathItem struct {
 	node       Node
+	at         place
 	bottleneck float64
 	index      int
 }
 
 // maxHeap orders by bottleneck descending (widest path first), then by
 // RanksBefore, so that equal paths are expanded in the same order whatever the
-// insertion order, scanned secrets before findings' secrets.
+// insertion order, scanned secrets before findings' secrets. Of two equal paths
+// to one secret, the one that may go on to more secrets comes first.
 type maxHeap []*pathItem
 
 func (h maxHeap) Len() int { return len(h) }
 func (h maxHeap) Less(i, j int) bool {
 	if h[i].bottleneck != h[j].bottleneck {
 		return h[i].bottleneck > h[j].bottleneck
+	}
+	if h[i].at.id == h[j].at.id {
+		return !h[i].at.chained && h[j].at.chained
 	}
 	return RanksBefore(h[i].node, h[j].node)
 }
@@ -152,13 +166,27 @@ func (h *maxHeap) Pop() any {
 // BlastRadius builds the identity cluster via undirected correlates (widest-path),
 // then collects consumers (incoming structural edges) and owners (outgoing owned_by).
 // minConfidence filters cluster membership by path bottleneck (inclusive).
+//
+// A Kubernetes Secret can hold several backend keys, and one of them says nothing
+// about the others. So a path goes from a key to every Secret built from it, but
+// from a Secret to its keys only while it still means the Secret itself: it has
+// taken no reference-chain edge, and no key of that Secret is the start, or linked
+// to it by name or value, at least as strongly as the Secret is.
 func (g *Graph) BlastRadius(startID string, minConfidence float64) QueryResult {
 	start, ok := g.nodes[startID]
 	if !ok {
 		return QueryResult{}
 	}
 
-	best := g.widestPaths(startID, minConfidence)
+	same := g.widestPaths(startID, minConfidence, func(at place, e Edge) (place, bool) {
+		return place{id: otherEnd(e, at.id)}, e.Provenance.RuleID != RuleReferenceChain
+	})
+	best := g.widestPaths(startID, minConfidence, func(at place, e Edge) (place, bool) {
+		isChain := e.Provenance.RuleID == RuleReferenceChain
+		next := place{id: otherEnd(e, at.id), chained: at.chained || isChain}
+		intoKeys := isChain && e.Dst == at.id
+		return next, !intoKeys || !at.chained && !g.isOneOfItsKeys(at.id, same)
+	})
 
 	cluster := make([]Node, 0, len(best))
 	for id := range best {
@@ -171,17 +199,18 @@ func (g *Graph) BlastRadius(startID string, minConfidence float64) QueryResult {
 	return QueryResult{Start: start, Cluster: cluster, Consumers: consumers}
 }
 
-// reach is how the widest-path search reached a secret: the path bottleneck and
-// the correlates edge of the last hop (zero for the start).
+// reach is how the widest-path search reached a secret: the path bottleneck, the
+// correlates edge of the last hop and the reach before it (nil for the start).
 type reach struct {
 	bottleneck float64
 	via        Edge
+	prev       *reach
 }
 
 // wider reports whether r is a better way than o to reach id: a higher
 // bottleneck, then the predecessor that ranks first (RanksBefore), then a lower
 // edge ID.
-func (g *Graph) wider(r, o reach, id string) bool {
+func (g *Graph) wider(r, o *reach, id string) bool {
 	if r.bottleneck != o.bottleneck {
 		return r.bottleneck > o.bottleneck
 	}
@@ -192,44 +221,61 @@ func (g *Graph) wider(r, o reach, id string) bool {
 }
 
 // widestPaths returns how each reachable secret is best reached from startID,
-// keeping only nodes whose bottleneck >= minConfidence. A finalized node is never
-// re-linked, so the via edges form a tree rooted at startID.
-func (g *Graph) widestPaths(startID string, minConfidence float64) map[string]reach {
-	best := map[string]reach{startID: {bottleneck: 1.0}}
-	finalized := map[string]bool{}
+// keeping only nodes whose bottleneck >= minConfidence. follow returns the place an
+// edge leads to, or false if the path must not take it. A place is finalized once,
+// and one that can lead nowhere new is skipped, so no path visits a secret twice.
+func (g *Graph) widestPaths(startID string, minConfidence float64, follow func(place, Edge) (place, bool)) map[string]*reach {
+	best := map[string]*reach{}
+	start := place{id: startID}
+	known := map[place]*reach{start: {bottleneck: 1.0}}
+	finalized := map[place]bool{}
 
 	h := &maxHeap{}
-	heap.Push(h, &pathItem{node: g.nodes[startID], bottleneck: 1.0})
+	heap.Push(h, &pathItem{node: g.nodes[startID], at: start, bottleneck: 1.0})
 
 	for h.Len() > 0 {
 		cur := heap.Pop(h).(*pathItem)
-		if finalized[cur.node.ID] {
+		if finalized[cur.at] || finalized[place{id: cur.at.id}] {
 			continue
 		}
-		finalized[cur.node.ID] = true
+		finalized[cur.at] = true
+		here := known[cur.at]
+		if best[cur.at.id] == nil {
+			best[cur.at.id] = here
+		}
 
-		for _, e := range g.correlateNeighbors(cur.node.ID) {
-			nbr := otherEnd(e, cur.node.ID)
-			cand := reach{bottleneck: minF(cur.bottleneck, e.Confidence), via: e}
-			if finalized[nbr] || cand.bottleneck < minConfidence {
+		for _, e := range g.correlateNeighbors(cur.at.id) {
+			next, ok := follow(cur.at, e)
+			cand := &reach{bottleneck: minF(here.bottleneck, e.Confidence), via: e, prev: here}
+			if !ok || finalized[next] || cand.bottleneck < minConfidence {
 				continue
 			}
-			if known, seen := best[nbr]; seen && !g.wider(cand, known, nbr) {
+			if old := known[next]; old != nil && !g.wider(cand, old, next.id) {
 				continue
 			}
-			best[nbr] = cand
-			heap.Push(h, &pathItem{node: g.nodes[nbr], bottleneck: cand.bottleneck})
+			known[next] = cand
+			heap.Push(h, &pathItem{node: g.nodes[next.id], at: next, bottleneck: cand.bottleneck})
 		}
 	}
 	return best
 }
 
-// pathTo returns the correlates edges from the start to id, in path order.
-func pathTo(best map[string]reach, id string) []Edge {
+// isOneOfItsKeys reports whether what the start stands for is a backend key of the
+// Kubernetes Secret id rather than the Secret: same, the secrets linked to the
+// start by name or value, reaches a key of it at least as strongly.
+func (g *Graph) isOneOfItsKeys(id string, same map[string]*reach) bool {
+	return slices.ContainsFunc(g.InEdges(id), func(e Edge) bool {
+		key := same[e.Src]
+		return e.Provenance.RuleID == RuleReferenceChain && key != nil && key.bottleneck >= same[id].bottleneck
+	})
+}
+
+// path returns the correlates edges from the start to the secret r reaches, in
+// path order.
+func (r *reach) path() []Edge {
 	var path []Edge
-	for r := best[id]; r.via.ID != ""; r = best[id] {
+	for ; r.prev != nil; r = r.prev {
 		path = append(path, r.via)
-		id = otherEnd(r.via, id)
 	}
 	slices.Reverse(path)
 	return path
@@ -261,7 +307,7 @@ func otherEnd(e Edge, id string) string {
 // collectConsumers walks incoming structural edges of every cluster secret to reach
 // Consumer/Finding nodes, attaching the cluster bottleneck as path confidence and
 // the path from the start, then the structural edge, as the chain.
-func (g *Graph) collectConsumers(cluster map[string]reach) []ConsumerHit {
+func (g *Graph) collectConsumers(cluster map[string]*reach) []ConsumerHit {
 	hits := map[string]*ConsumerHit{}
 
 	for secretID, r := range cluster {
@@ -280,7 +326,7 @@ func (g *Graph) collectConsumers(cluster map[string]reach) []ConsumerHit {
 				Node:       cnode,
 				Confidence: r.bottleneck,
 				Band:       BandOf(r.bottleneck),
-				Chain:      append(pathTo(cluster, secretID), e),
+				Chain:      append(r.path(), e),
 				Owners:     g.ownersOf(cnode.ID),
 			}
 		}
