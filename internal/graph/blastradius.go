@@ -121,13 +121,14 @@ func pickOne(matches []Node, what string) (string, []Node, error) {
 
 // pathItem is a heap entry for the widest-path (maximin) search.
 type pathItem struct {
-	id         string
+	node       Node
 	bottleneck float64
 	index      int
 }
 
-// maxHeap orders by bottleneck descending (widest path first), then by node ID
-// so that equal paths are expanded in the same order whatever the insertion order.
+// maxHeap orders by bottleneck descending (widest path first), then by
+// RanksBefore, so that equal paths are expanded in the same order whatever the
+// insertion order, scanned secrets before findings' secrets.
 type maxHeap []*pathItem
 
 func (h maxHeap) Len() int { return len(h) }
@@ -135,7 +136,7 @@ func (h maxHeap) Less(i, j int) bool {
 	if h[i].bottleneck != h[j].bottleneck {
 		return h[i].bottleneck > h[j].bottleneck
 	}
-	return h[i].id < h[j].id
+	return RanksBefore(h[i].node, h[j].node)
 }
 func (h maxHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i]; h[i].index = i; h[j].index = j }
 func (h *maxHeap) Push(x any)   { it := x.(*pathItem); it.index = len(*h); *h = append(*h, it) }
@@ -163,7 +164,7 @@ func (g *Graph) BlastRadius(startID string, minConfidence float64) QueryResult {
 	for id := range best {
 		cluster = append(cluster, g.nodes[id])
 	}
-	sort.Slice(cluster, func(i, j int) bool { return cluster[i].ID < cluster[j].ID })
+	sort.Slice(cluster, func(i, j int) bool { return RanksBefore(cluster[i], cluster[j]) })
 
 	consumers := g.collectConsumers(best)
 
@@ -178,13 +179,14 @@ type reach struct {
 }
 
 // wider reports whether r is a better way than o to reach id: a higher
-// bottleneck, then a lower predecessor ID, then a lower edge ID.
-func (r reach) wider(o reach, id string) bool {
+// bottleneck, then the predecessor that ranks first (RanksBefore), then a lower
+// edge ID.
+func (g *Graph) wider(r, o reach, id string) bool {
 	if r.bottleneck != o.bottleneck {
 		return r.bottleneck > o.bottleneck
 	}
 	if p, q := otherEnd(r.via, id), otherEnd(o.via, id); p != q {
-		return p < q
+		return RanksBefore(g.nodes[p], g.nodes[q])
 	}
 	return r.via.ID < o.via.ID
 }
@@ -197,26 +199,26 @@ func (g *Graph) widestPaths(startID string, minConfidence float64) map[string]re
 	finalized := map[string]bool{}
 
 	h := &maxHeap{}
-	heap.Push(h, &pathItem{id: startID, bottleneck: 1.0})
+	heap.Push(h, &pathItem{node: g.nodes[startID], bottleneck: 1.0})
 
 	for h.Len() > 0 {
 		cur := heap.Pop(h).(*pathItem)
-		if finalized[cur.id] {
+		if finalized[cur.node.ID] {
 			continue
 		}
-		finalized[cur.id] = true
+		finalized[cur.node.ID] = true
 
-		for _, e := range g.correlateNeighbors(cur.id) {
-			nbr := otherEnd(e, cur.id)
+		for _, e := range g.correlateNeighbors(cur.node.ID) {
+			nbr := otherEnd(e, cur.node.ID)
 			cand := reach{bottleneck: minF(cur.bottleneck, e.Confidence), via: e}
 			if finalized[nbr] || cand.bottleneck < minConfidence {
 				continue
 			}
-			if known, seen := best[nbr]; seen && !cand.wider(known, nbr) {
+			if known, seen := best[nbr]; seen && !g.wider(cand, known, nbr) {
 				continue
 			}
 			best[nbr] = cand
-			heap.Push(h, &pathItem{id: nbr, bottleneck: cand.bottleneck})
+			heap.Push(h, &pathItem{node: g.nodes[nbr], bottleneck: cand.bottleneck})
 		}
 	}
 	return best

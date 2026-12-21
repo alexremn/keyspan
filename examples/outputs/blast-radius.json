@@ -29,15 +29,6 @@
       }
     },
     {
-      "id": "7b3654df8c486c7a28b8cb3c5c1f8a5b",
-      "type": "secret",
-      "name": "DATABASE_PASSWORD",
-      "attrs": {
-        "name_source": "match",
-        "source": "gitleaks"
-      }
-    },
-    {
       "id": "c5ebaabbc43d9fc3a39c6bcf48f91d54",
       "type": "secret",
       "name": "prod/database/password",
@@ -45,6 +36,15 @@
         "backend_key": "prod/database/password",
         "repo": "repo",
         "surface": "store"
+      }
+    },
+    {
+      "id": "7b3654df8c486c7a28b8cb3c5c1f8a5b",
+      "type": "secret",
+      "name": "DATABASE_PASSWORD",
+      "attrs": {
+        "name_source": "match",
+        "source": "gitleaks"
       }
     }
   ],

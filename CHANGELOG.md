@@ -31,9 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `blast-radius` shows why each consumer is listed. The human output prints a
   `linked by <rule> (<confidence>): <a> (<scope>) ~ <b> (<scope>)` line for each
   correlation hop from the queried secret, the scope being where each secret
-  lives (surface, repository, namespace; a finding's tool), and DOT and HTML draw those links as dashed lines without
-  arrows. Ties between equally confident paths are broken by node ID, then edge
-  ID, so the output is the same on every run.
+  lives (surface, repository, namespace; a finding's tool), and DOT and HTML
+  draw those links as dashed lines without arrows. Ties between equally
+  confident paths are broken by node ID, then edge ID, with a scanned secret
+  before a finding's, so the output is the same on every run against one
+  database, and the same in every database when no finding's secret is in a
+  tie.
 
 ### Changed
 
@@ -83,8 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by name at all, neither to each other nor to scanned secrets; they still link
   by value. The `DATABASE_PASSWORD` finding in `examples/reports/gitleaks.json`
   is now redacted, and the sample output lists it as a consumer.
-- `fingerprint-match` and `name-match` link each group of secrets to its member
-  with the lowest id instead of linking every pair, so 1,000 findings of one
+- `fingerprint-match` and `name-match` link each group of secrets to one member
+  (a scanned secret before a finding's, then the lowest id) instead of linking
+  every pair, so 1,000 findings of one
   value make 999 edges instead of 499,500. Every pair still joins at the
   rule's confidence.
 - `scan` now also finds GitHub Actions secrets named in `env` blocks,

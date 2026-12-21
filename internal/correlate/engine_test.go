@@ -94,3 +94,33 @@ func TestCorrelateAggressiveOption(t *testing.T) {
 		t.Errorf("aggressive-on edges = %d, want 1", len(on))
 	}
 }
+
+func TestStarHubIsAScannedSecretBeforeAFinding(t *testing.T) {
+	// Arrange: a finding's secret has the lowest ID of the group.
+	finding := graph.Node{ID: "a", Type: graph.NodeSecret, Name: "DB_PASSWORD", Attrs: map[string]string{"name_source": "match"}}
+	scanned := []graph.Node{
+		{ID: "b", Type: graph.NodeSecret, Name: "DB_PASSWORD", Attrs: map[string]string{}},
+		{ID: "c", Type: graph.NodeSecret, Name: "db-password", Attrs: map[string]string{}},
+	}
+
+	// Act
+	edges := Correlate(graphOf(append(scanned, finding)), Options{})
+
+	// Assert: every link touches the lowest scanned secret, b.
+	if len(edges) != 2 {
+		t.Fatalf("edges = %d, want 2", len(edges))
+	}
+	for _, e := range edges {
+		if e.Src != "b" && e.Dst != "b" {
+			t.Errorf("edge %s-%s does not touch the scanned hub b", e.Src, e.Dst)
+		}
+	}
+}
+
+func graphOf(nodes []graph.Node) *graph.Graph {
+	g := graph.New()
+	for _, n := range nodes {
+		g.AddNode(n)
+	}
+	return g
+}
