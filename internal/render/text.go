@@ -2,7 +2,42 @@
 
 package render
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+
+	"github.com/alexremn/keyspan/internal/graph"
+)
+
+// Surface is where a node was found: its surface, or for a finding's secret,
+// which has none, the tool that reported it.
+func Surface(n graph.Node) string {
+	if s := n.Attrs["surface"]; s != "" {
+		return s
+	}
+	return n.Attrs["source"]
+}
+
+// ScopeText says where a node lives: its surface, then repo/namespace,
+// skipping empty parts, each through DisplayText so it is safe in a column.
+func ScopeText(n graph.Node) string { return scopeText(n, DisplayText) }
+
+// scopeText is ScopeText with each part passed through esc.
+func scopeText(n graph.Node, esc func(string) string) string {
+	var parts, place []string
+	if s := Surface(n); s != "" {
+		parts = append(parts, esc(s))
+	}
+	for _, p := range []string{n.Attrs["repo"], n.Attrs["namespace"]} {
+		if p != "" {
+			place = append(place, esc(p))
+		}
+	}
+	if len(place) > 0 {
+		parts = append(parts, strings.Join(place, "/"))
+	}
+	return strings.Join(parts, " ")
+}
 
 // DisplayText returns s as written when it holds only printable ASCII other
 // than space, else quoted, so a value from a scanned file cannot send control

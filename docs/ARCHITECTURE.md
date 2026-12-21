@@ -126,9 +126,11 @@ was detected as):
    start secret in path order, then the structural edge. In JSON (and the HTML
    payload) this is `chain`; the structural edge, with the consumer's file
    locations, is `chain[-1]`, and a direct consumer's chain has only it. The
-   human output prints a `linked by <rule> (<confidence>): <a> ~ <b>` line per
-   hop; DOT and HTML draw the hops as dashed lines without arrows. A `fingerprint-match` edge's matched
-   tokens are fingerprints, so no format renders them.
+   human output prints a `linked by <rule> (<confidence>): <a> (<scope>) ~ <b>
+   (<scope>)` line per hop, the scope being the secret's surface (a finding's
+   tool), repository and namespace; DOT and HTML draw the hops as dashed lines
+   without arrows. A `fingerprint-match` edge's matched tokens are
+   fingerprints, so no format renders them.
    Sort by path confidence, then surface, then name.
 
 ## Storage

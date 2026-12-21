@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -24,6 +23,7 @@ type listItem struct {
 	Repo      string `json:"repo"`
 	Namespace string `json:"namespace"`
 	Consumers int    `json:"consumers"`
+	scope     string // where the secret lives, ready to print
 }
 
 func newListCmd() *cobra.Command {
@@ -65,27 +65,9 @@ func runList(cmd *cobra.Command, _ []string) error {
 	}
 	for _, it := range items {
 		fmt.Fprintf(w, "id:%s  %s%s  %d consumer(s)\n",
-			it.ID, render.DisplayText(it.Name), withScope(scopeText(it.Surface, it.Repo, it.Namespace)), it.Consumers)
+			it.ID, render.DisplayText(it.Name), withScope(it.scope), it.Consumers)
 	}
 	return nil
-}
-
-// scopeText says where a secret lives: its surface, then repo/namespace,
-// skipping empty parts. Each part is safe to print.
-func scopeText(surface, repo, namespace string) string {
-	var parts, place []string
-	if surface != "" {
-		parts = append(parts, render.DisplayText(surface))
-	}
-	for _, p := range []string{repo, namespace} {
-		if p != "" {
-			place = append(place, render.DisplayText(p))
-		}
-	}
-	if len(place) > 0 {
-		parts = append(parts, strings.Join(place, "/"))
-	}
-	return strings.Join(parts, " ")
 }
 
 // withScope is scope as a column after the name: two spaces, then scope, or
@@ -107,10 +89,11 @@ func listItems(g *graph.Graph) []listItem {
 		items = append(items, listItem{
 			ID:        n.ID,
 			Name:      n.Name,
-			Surface:   n.Attrs["surface"],
+			Surface:   render.Surface(n),
 			Repo:      n.Attrs["repo"],
 			Namespace: n.Attrs["namespace"],
 			Consumers: countConsumers(g, n.ID),
+			scope:     render.ScopeText(n),
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {

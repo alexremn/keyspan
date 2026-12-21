@@ -29,8 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ref now start with `id:<id>` so they can be passed back in. `name:` and bare refs
   (`blast-radius token` finds `TOKEN`) ignore case unless an exact match exists.
 - `blast-radius` shows why each consumer is listed. The human output prints a
-  `linked by <rule> (<confidence>): <a> ~ <b>` line for each correlation hop from
-  the queried secret, and DOT and HTML draw those links as dashed lines without
+  `linked by <rule> (<confidence>): <a> (<scope>) ~ <b> (<scope>)` line for each
+  correlation hop from the queried secret, the scope being where each secret
+  lives (surface, repository, namespace; a finding's tool), and DOT and HTML draw those links as dashed lines without
   arrows. Ties between equally confident paths are broken by node ID, then edge
   ID, so the output is the same on every run.
 
@@ -60,7 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line per consumer when the consumers span several repositories. `list` rows
   and the candidates of an ambiguous ref now show the surface, repository and
   namespace after the name, quoting any value with a character outside
-  printable ASCII. The GitHub Action scans under the repository's name
+  printable ASCII. A finding's secret, which has no surface, shows the tool
+  that reported it (`gitleaks`, `trufflehog`) instead, in `list` (human and
+  JSON `surface`) and in the candidates. The GitHub Action scans under the repository's name
   (`github.repository`). Known limit: GitHub environment secrets are not yet
   told apart from each other or from a repository secret of the same name.
 
