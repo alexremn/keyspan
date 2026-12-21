@@ -5,6 +5,7 @@ project_name: keyspan
 before:
   hooks:
     - go mod tidy
+    - bash scripts/third_party_notices.sh
 
 builds:
   - id: keyspan
@@ -32,6 +33,11 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+      - THIRD_PARTY_NOTICES.txt
 
 checksum:
   name_template: "checksums.txt"

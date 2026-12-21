@@ -2,6 +2,7 @@
 /keyspan
 /bin/
 /dist/
+/THIRD_PARTY_NOTICES.txt
 *.exe
 *.test
 
