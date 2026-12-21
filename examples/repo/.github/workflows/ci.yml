@@ -1,3 +1,4 @@
+# Test change: checks that the Action comments on a pull request.
 name: ci
 on: [push]
 jobs:
