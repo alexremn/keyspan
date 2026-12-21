@@ -30,6 +30,11 @@ artifacts it **writes** are sensitive and must be handled as confidential:
 - **`keyspan.db`** enumerates secret names, consumers, file locations, and
   fingerprints. It is written `0600`. **Never commit it** — the default
   `.gitignore` excludes `*.db`.
+- What a rescan, a re-ingest or `forget` removes is overwritten in
+  `keyspan.db`, with two limits. The paths given to past commands stay in its
+  `runs` table. And v1.3.0 and earlier left the names and locations of removed
+  rows readable in the file, where they stay until SQLite reuses the space.
+  Delete the file to be rid of both.
 - **Report files** (`--out`, exported HTML/JSON/DOT) can enumerate the same
   topology. Treat them as you would an inventory of your secrets.
 - Locations (`File:Line`) are **omitted by default** in JSON/DOT/HTML output,

@@ -28,10 +28,13 @@ repositories.
 - Secrets read in different GitHub environments are told apart from each other
   and from a repository secret of the same name.
 
+## v1.4 — old reports
+
+- `ingest --name` gives a report a name that outlives its path, and `forget`
+  removes a source, so the findings of old reports stop adding up.
+
 ## Next — close the cloud gap
 
-- **`forget <label>`**: remove one source and its rows, so the findings of
-  reports ingested from a new path each time stop adding up.
 - **Other redaction placeholders**: treat placeholders other than `REDACTED`
   (such as `***`) as redacted, so such findings stop linking to each other by
   value.
