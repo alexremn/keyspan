@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
 ### Breaking
 
 - The database schema is now version 3. keyspan refuses to open a database
@@ -23,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The environment of a secret is shown in `list` (also as the JSON field
   `environment`), in `blast-radius` and `export` in every format, and in the
-  heading of the GitHub Action's comment when `reveal-names` is on.
+  heading of the GitHub Action's comment when `reveal-names` is on. Pin the
+  Action as `alexremn/keyspan/action@v1.3.0` to get it.
 - Release archives contain `THIRD_PARTY_NOTICES.txt`, the licences of everything
   in the binary.
 
@@ -306,7 +309,8 @@ database does not need to be recreated.
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/alexremn/keyspan/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/alexremn/keyspan/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/alexremn/keyspan/compare/v1.0.7...v1.1.0
 [1.0.7]: https://github.com/alexremn/keyspan/compare/v1.0.6...v1.0.7

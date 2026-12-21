@@ -23,7 +23,7 @@ repositories.
 - `blast-radius` shows the CODEOWNERS owners of every workflow and manifest that
   uses a secret.
 
-## v1.3 — GitHub environments
+## v1.3 — GitHub environments (shipped)
 
 - Secrets read in different GitHub environments are told apart from each other
   and from a repository secret of the same name.
