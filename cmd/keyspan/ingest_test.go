@@ -97,15 +97,30 @@ func TestIngestNameReplacesTheReportOfAnotherPath(t *testing.T) {
 		t.Fatalf("the first report's finding is missing:\n%s", out)
 	}
 
-	second := writeReport(t, "[]")
-	mustCLI(t, db, "ingest", "gitleaks", "--name", "ci", second)
+	mustCLI(t, db, "ingest", "gitleaks", "--name", "ci", writeReport(t, "[]"))
 
 	if out := mustCLI(t, db, "list"); strings.Contains(out, "DEPLOY_TOKEN") {
 		t.Errorf("the fixed finding is still listed:\n%s", out)
 	}
-	if got, want := sourceKey(t, db, "ci"), "ingest:gitleaks:"+second; got != want {
-		t.Errorf("source of ci = %q, want %q", got, want)
+}
+
+// A CI job often writes every report to one path.
+func TestIngestNamesKeepReportsOfOnePathApart(t *testing.T) {
+	resetFlags(t)
+	db := filepath.Join(t.TempDir(), "k.db")
+	report := writeReport(t, forgetReport)
+	mustCLI(t, db, "ingest", "gitleaks", "--name", "api", report)
+	if err := os.WriteFile(report, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
 	}
+
+	mustCLI(t, db, "ingest", "gitleaks", "--name", "web", report)
+	mustCLI(t, db, "ingest", "gitleaks", report)
+
+	if out := mustCLI(t, db, "list"); !strings.Contains(out, "DEPLOY_TOKEN") {
+		t.Errorf("api's finding was removed by another report:\n%s", out)
+	}
+	mustCLI(t, db, "forget", "api", "web", "ingest:gitleaks:"+report)
 }
 
 func TestIngestNameRefusesATakenName(t *testing.T) {
@@ -133,7 +148,7 @@ func TestIngestNameRefusesATakenName(t *testing.T) {
 	}
 }
 
-// Without --name a report is known by its path, also one that had a name before.
+// Without --name a report is known by its path.
 func TestIngestWithoutNameKeepsReportsApart(t *testing.T) {
 	resetFlags(t)
 	db := filepath.Join(t.TempDir(), "k.db")
