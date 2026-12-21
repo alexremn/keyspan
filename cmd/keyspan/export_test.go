@@ -214,3 +214,37 @@ func TestOutTightensAnExistingFileTo0600(t *testing.T) {
 		})
 	}
 }
+
+func TestOutLeavesADeviceModeAlone(t *testing.T) {
+	before, err := os.Stat(os.DevNull)
+	if err != nil || before.Mode().IsRegular() {
+		t.Skipf("no %s device here", os.DevNull)
+	}
+	for _, cmd := range []string{"blast-radius", "export"} {
+		t.Run(cmd, func(t *testing.T) {
+			// Arrange
+			dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+			ref := exportSeedDB(t, dbPath)
+			t.Cleanup(func() { flagOut, flagExportRef = "", "" })
+			args := []string{cmd, ref}
+			if cmd == "export" {
+				args = []string{cmd, "--ref", ref}
+			}
+
+			// Act
+			err := scanInto(t, dbPath, append(args, "--out", os.DevNull)...)
+
+			// Assert
+			if err != nil {
+				t.Fatalf("%s --out %s: %v", cmd, os.DevNull, err)
+			}
+			after, err := os.Stat(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Mode() != before.Mode() {
+				t.Errorf("%s mode = %v, want %v unchanged", os.DevNull, after.Mode(), before.Mode())
+			}
+		})
+	}
+}
