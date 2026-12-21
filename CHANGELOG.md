@@ -46,8 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scanning a folder again removes the rows for files deleted since, and
   ingesting the same report again replaces its findings. Each scanned folder is
   stored under its base name; two different folders with one name are refused
-  (exit 2) unless one is given its own with `scan --name`. A `scan` or `ingest`
-  that fails leaves the database as it was.
+  (exit 2) unless one is given its own with `scan --name`. `scan --name <name>`
+  on a folder that moved takes the name over: what the old path stored is
+  deleted in the same transaction. A `scan` or `ingest` that fails leaves the
+  database as it was. Known limit: a report ingested from a new path each time
+  is a new source, so its findings add up until the DB file is recreated.
 - Secrets are scoped by where they live: a GitHub secret by its repository, a
   Kubernetes Secret by its repository and namespace, and a backend key by its
   repository and secret store. A manifest without `metadata.namespace` no

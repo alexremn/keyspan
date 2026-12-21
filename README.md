@@ -89,7 +89,12 @@ anywhere a ref does:
 
 Each scanned folder is stored under its base name (`repo` above); scanning it
 again replaces what it contributed, so deleted files drop out. Give two folders
-with the same base name their own names with `scan --name`.
+with the same base name their own names with `scan --name`. When a folder moves
+(a fresh clone in a new temporary directory, a renamed folder), `scan --name
+<name> <new path>` moves the name to the new path and deletes what the old path
+stored; without `--name`, a name another path holds is refused. A report
+ingested from a new path each time is a new source, so its findings add up
+until the DB file is recreated.
 
 Committed samples for all formats live in
 [examples/outputs/](examples/outputs/) (`blast-radius.txt`, `.json`, `.html`).

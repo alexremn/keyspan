@@ -136,7 +136,11 @@ Every node and edge belongs to a source:
 | `ingest:<tool>:<absolute report path>` | the source key | `ingest` |
 
 Labels are unique: a second folder with a label already taken is refused
-(exit 2) and nothing is written. A `scan` or `ingest` replaces all of its
+(exit 2) and nothing is written, unless `--name` gives that label, which deletes
+the folder source that held it and its rows in the same transaction. A label an
+`ingest:` source holds is never taken over. Known limit: an `ingest:` source is
+never removed, so a report written to a new path each time adds its findings
+again until the DB file is recreated. A `scan` or `ingest` replaces all of its
 sources' rows and recomputes the `correlates` edges, which live in their own
 table, in one transaction, so the nodes of a deleted file go away on the next
 scan of its folder and a failed command leaves the DB as it was. `recorrelate`

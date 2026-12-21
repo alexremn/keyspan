@@ -444,6 +444,32 @@ func TestReplaceSourcesRejectsDuplicateLabel(t *testing.T) {
 	}
 }
 
+func TestReplaceSourcesTakesOverTheReplacedLabel(t *testing.T) {
+	// Arrange
+	s, runID := storeOpenRun(t)
+	old := storeSecretNode("old", "")
+	if err := storeReplace(s, runID, srcA, []graph.Node{old}, nil); err != nil {
+		t.Fatalf("write A: %v", err)
+	}
+	moved := Source{Key: "scan:/y/api", Label: srcA.Label}
+	fresh := storeSecretNode("fresh", "")
+
+	// Act
+	_, err := s.ReplaceSources(runID, []SourceRows{{Source: moved, Replaces: srcA.Key, Nodes: []graph.Node{fresh}}}, noCorrelations)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("ReplaceSources: %v", err)
+	}
+	g := storeLoad(t, s)
+	if _, ok := g.Node(fresh.ID); !ok || len(g.Nodes()) != 1 {
+		t.Errorf("nodes = %v, want only the new source's node", g.Nodes())
+	}
+	if key, err := s.SourceKey(srcA.Label); err != nil || key != moved.Key {
+		t.Errorf("SourceKey = %q, %v; want %q", key, err, moved.Key)
+	}
+}
+
 func TestStoreRejectsVersionOneDatabase(t *testing.T) {
 	// Arrange: a DB written by a build with schema version 1.
 	path := storeTempDB(t)
