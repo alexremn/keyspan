@@ -116,6 +116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leads outside it is skipped with `cannot be read`.
 - The error for a database with a different schema version now says to delete the
   DB file. It suggested a `--rebuild` flag that does not exist.
+- A `/` or `#` in a scan name (`--name owner/repo`) or in a name read from a
+  manifest can no longer make two secrets or consumers from different places
+  one node: such characters are escaped in node keys.
 
 ## [1.0.7] - 2026-12-07
 

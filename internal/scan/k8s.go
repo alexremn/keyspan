@@ -197,7 +197,8 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 }
 
 func (s *k8sScanner) consumerNode(ns, kind, name, container string) graph.Node {
-	canonicalKey := fmt.Sprintf("k8s:%s/%s/%s/%s#%s", s.opts.Repo, ns, kind, name, container)
+	canonicalKey := fmt.Sprintf("k8s:%s/%s/%s/%s#%s",
+		keyPart(s.opts.Repo), keyPart(ns), keyPart(kind), keyPart(name), keyPart(container))
 	return graph.Node{
 		ID:   graph.NodeID(graph.NodeConsumer, canonicalKey),
 		Type: graph.NodeConsumer,
@@ -375,7 +376,7 @@ func (s *k8sScanner) fingerprintInlineSecret(doc map[string]any) string {
 // that scope names, keyed store:<repo>/<scope>/<key>, so an AWS/Vault scanner
 // can attach to the same identity in v1.1 (§5.3).
 func (s *k8sScanner) storeSecretNode(scope, key string) graph.Node {
-	canonicalKey := "store:" + s.opts.Repo + "/" + scope + "/" + normalize.IdentityName(key)
+	canonicalKey := "store:" + keyPart(s.opts.Repo) + "/" + scope + "/" + normalize.IdentityName(key)
 	return graph.Node{
 		ID:    graph.NodeID(graph.NodeSecret, canonicalKey),
 		Type:  graph.NodeSecret,
@@ -385,8 +386,8 @@ func (s *k8sScanner) storeSecretNode(scope, key string) graph.Node {
 }
 
 // storeScope names the secret store an ExternalSecret reads from:
-// <kind>/<name>, or <kind>/<ns>/<name> for a namespaced SecretStore. An empty
-// kind is a SecretStore, as in ESO.
+// <kind>/<name>, or <kind>/<ns>/<name> for a namespaced SecretStore, each part
+// escaped for a key. An empty kind is a SecretStore, as in ESO.
 func storeScope(spec map[string]any, ns string) string {
 	ref, _ := spec["secretStoreRef"].(map[string]any)
 	kind, _ := ref["kind"].(string)
@@ -395,9 +396,9 @@ func storeScope(spec map[string]any, ns string) string {
 		kind = "SecretStore"
 	}
 	if kind == "SecretStore" {
-		return kind + "/" + ns + "/" + name
+		return kind + "/" + keyPart(ns) + "/" + keyPart(name)
 	}
-	return kind + "/" + name
+	return keyPart(kind) + "/" + keyPart(name)
 }
 
 func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph.Node, []graph.Edge) {
@@ -447,7 +448,7 @@ func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph
 // externalSecretConsumer builds the consumer node of an ExternalSecret.
 func (s *k8sScanner) externalSecretConsumer(ns, name, target string, remoteKeys []string) graph.Node {
 	return graph.Node{
-		ID:   graph.NodeID(graph.NodeConsumer, fmt.Sprintf("k8s:%s/%s/ExternalSecret/%s", s.opts.Repo, ns, name)),
+		ID:   graph.NodeID(graph.NodeConsumer, fmt.Sprintf("k8s:%s/%s/ExternalSecret/%s", keyPart(s.opts.Repo), keyPart(ns), keyPart(name))),
 		Type: graph.NodeConsumer,
 		Name: inNamespace(ns, "ExternalSecret/"+name),
 		Attrs: map[string]string{
@@ -531,7 +532,7 @@ func metaNamespace(doc map[string]any) string {
 // ns, keyed k8s:<repo>/<ns>/<identity-canonical name>.
 func (s *k8sScanner) secretNode(ns, name string) graph.Node {
 	return graph.Node{
-		ID:    graph.NodeID(graph.NodeSecret, fmt.Sprintf("k8s:%s/%s/%s", s.opts.Repo, ns, normalize.IdentityName(name))),
+		ID:    graph.NodeID(graph.NodeSecret, fmt.Sprintf("k8s:%s/%s/%s", keyPart(s.opts.Repo), keyPart(ns), keyPart(normalize.IdentityName(name)))),
 		Type:  graph.NodeSecret,
 		Name:  name,
 		Attrs: map[string]string{"repo": s.opts.Repo, "surface": "k8s", "namespace": ns},

@@ -54,6 +54,12 @@ recomputes correlation over the current graph.
   | Finding | `<tool>:<location>`: gitleaks `<gitleaks fingerprint>:<column>`, trufflehog `<file>:<line>:<detector>:<report line>` |
   | Finding's secret | `fp:<fingerprint>[#<name>]`; a redacted value `finding:<tool>:<location>` |
 
+  In `<repo>`, `<namespace>`, `<kind>`, `<name>`, `<container>`, `<store>` and
+  `<store kind>`, `%`, `/` and `#` are written `%25`, `%2F` and `%23`, so a
+  label such as `owner/repo` or an odd name in a manifest cannot make two keys
+  equal; plain names are written as they are. A path that ends a key (`<path>`,
+  `<key>`, `<pattern>`) is kept as written.
+
   A manifest without `metadata.namespace` keeps an empty namespace: the real
   one is decided at apply time, so none is assumed. Equal names in different
   scopes are different nodes, linked by `name-match` at 0.55.
