@@ -181,17 +181,16 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 		if i == 0 {
 			firstConsumerID = consumer.ID
 		}
+		if ns != "" {
+			owner, oe := ownerEdge(consumer.ID, ns)
+			nodes = append(nodes, owner)
+			edges = append(edges, oe)
+		}
 		link(consumer.ID, envSecretKeyRefs(c), graph.EdgeInjects, "secretKeyRef")       // env[].valueFrom.secretKeyRef
 		link(consumer.ID, envFromSecretRefs(c), graph.EdgeInjects, "envFrom.secretRef") // envFrom[].secretRef
 	}
 	link(firstConsumerID, volumeSecrets(spec), graph.EdgeMounts, "volume.secret")     // volumes[].secret.secretName
 	link(firstConsumerID, imagePullSecrets(spec), graph.EdgePulls, "imagePullSecret") // imagePullSecrets[].name, lower signal
-
-	if ns != "" {
-		owner, oe := ownerEdge(firstConsumerID, ns)
-		nodes = append(nodes, owner)
-		edges = append(edges, oe)
-	}
 
 	return nodes, edges
 }
