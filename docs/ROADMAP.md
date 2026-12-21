@@ -18,6 +18,11 @@ repositories.
 - `blast-radius` shows the links behind each consumer; `list` and `id:` refs.
 - The GitHub Action works in other repositories and keeps one comment per PR.
 
+## v1.2 — owners (shipped)
+
+- `blast-radius` shows the CODEOWNERS owners of every workflow and manifest that
+  uses a secret.
+
 ## Next — close the cloud gap
 
 - **GitHub environment secrets**: tell environment secrets apart from each other
@@ -34,7 +39,7 @@ repositories.
 - **SealedSecret**: a presence node only — keyspan can't decrypt it, so it adds
   no value edges, but it stops being invisible.
 
-## v1.2+
+## Later
 
 - Vault / OpenBao (static config reads first).
 - GCP Secret Manager, Azure Key Vault.
