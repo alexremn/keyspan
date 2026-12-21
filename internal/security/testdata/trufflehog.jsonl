@@ -1,0 +1,2 @@
+{"DetectorName":"Generic","Raw":"keyspan-invariant-trufflehog-raw-one","SourceMetadata":{"Data":{"Filesystem":{"file":"config/app.env","line":4}}}}
+{"DetectorName":"Generic","RawV2":"keyspan-invariant-trufflehog-rawv2-two","SourceMetadata":{"Data":{"Filesystem":{"file":"config/app.env","line":9}}}}
