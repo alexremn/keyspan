@@ -66,7 +66,8 @@ recomputes correlation over the current graph.
 
   A finding's location key is `HMAC-SHA-256(db_salt, location)` (hex, 128-bit)
   over gitleaks `<gitleaks fingerprint>:<column>` or trufflehog
-  `<file>:<line>:<detector>:<report line>`, so its ID does not reveal the
+  `<file>:<line>:<detector>:<report line>` (the kind of source, such as `Slack`,
+  for one without files), so its ID does not reveal the
   hidden file and line. Finding IDs, like fingerprints, differ per database;
   rescans of one database give the same ids.
 
@@ -123,12 +124,14 @@ Secret is fingerprinted by the value of its first key, by name, that ends in a
 word for a secret (`password`, `PGPASSWORD`, `api-token`, `ssh-privatekey`), else
 in `key` or `auth` unless it is a public, site or KMS key (`tls.key`, `APIKey`);
 else by its only value, if it has one key that names no user or place (`host`,
-`username`, `database-url`); else not at all. Known limit: a Secret has one
+`username`, `database-url`), public key or certificate (`ca.crt`,
+`known_hosts`); else not at all. Known limit: a Secret has one
 fingerprint, so only that value is compared, and adding a key that ranks first
 changes which one.
 
 `fingerprint-match` and `name-match` link a group as a star: each member to
-the member that ranks first (the hub): a scanned secret before a finding's,
+the member that ranks first (the hub): a scanned secret (a backend key last, so that its
+name link never has the id of its `reference-chain` edge) before a finding's,
 whose id is salted per database, then the lowest id, so the widest-path search joins every
 pair at the rule's confidence with n-1 edges instead of n(n-1)/2. A path between
 two members that are not the hub passes through it, so a consumer can show two
@@ -158,7 +161,12 @@ was detected as):
 
 1. Build the identity cluster via **widest-path (maximin)** search over
    `correlates` edges — a max-heap on the bottleneck confidence of the best path;
-   keep nodes whose path bottleneck ≥ `--min-confidence`. Wherever a tie falls
+   keep nodes whose path bottleneck ≥ `--min-confidence`. A Kubernetes Secret can
+   be built from several backend keys, and rotating one says nothing about the
+   others. So a path goes from a key to each Secret built from it, but from a
+   Secret to its keys only while it still means that Secret: it has taken no
+   `reference-chain` edge, and no key of the Secret is the start, or linked to the
+   start by name or value, at least as strongly as the Secret is. Wherever a tie falls
    to the node id, a scanned secret ranks before a finding's, then the lower id
    wins: the heap expands equal bottlenecks in that order, a node keeps, among
    the equal ways to reach it seen before it is finalized, the one from the

@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+After you upgrade, scan and ingest again. The database does not need to be
+recreated.
+
+### Fixed
+
+- `blast-radius` listed workloads that do not use the secret as `[high 0.90]`. An
+  ExternalSecret with keys `a` and `b` led from `a` to `b`, and on to every
+  workload that uses only `b`. A secret that only shares the name of a key now
+  stops there too.
+- Uses of a Kubernetes Secret in `initContainers`, projected volumes, `ReplicaSet`
+  and the items of a `kind: List` were not found.
+- A Secret volume was credited to the pod's first container. It now belongs to the
+  containers that mount it.
+- An ExternalSecret without `target.name` was ignored. It now creates the Secret
+  named after itself, as in ESO.
+- Workflow steps that read a secret as `env.KEY || 'x'`, `env['KEY']` or in
+  `if: env.KEY` were not listed.
+- `ingest trufflehog` skipped every finding that was not from a `filesystem` scan,
+  such as those of `trufflehog git`. A source without files, such as Slack, is
+  shown by its name.
+- `--fingerprint-inline` could link two Secrets by a public key or a certificate:
+  `sshpublickey`, `ssh_pub_key`, or `ca.crt` or `known_hosts` as the only key.
+- An unknown `--format` exited 1, and `export` ignored extra arguments. Both now
+  exit 2.
+
+### Changed
+
+- `--min-confidence` must be from 0 to 1.
+- `blast-radius`, `list`, `export`, `recorrelate` and `forget` fail (exit 1) when
+  the database does not exist. They created an empty one and found nothing.
+- A scan stops at 50,000 mounts of Kubernetes Secrets with a warning, and the
+  Action's comment then says that the report is incomplete.
+- A `--db` file that is not a keyspan database is refused unchanged. Its mode was
+  set to `0600`, and keyspan's tables were added to another program's database.
+
 ## [1.4.1] - 2026-12-21
 
 ### Fixed

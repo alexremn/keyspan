@@ -191,6 +191,9 @@ Global flags: `--db PATH` (default `./keyspan.db`, mode `0600`),
 other credential key, so two manifests holding the same value are linked; never
 a username, host or placeholder such as `CHANGEME`).
 
+`scan` and `ingest` create the database; the commands that read or change it need
+an existing one.
+
 Exit codes: `0` ok · `1` runtime error · `2` usage / multi-match · `3` no-match.
 
 ## GitHub Action
