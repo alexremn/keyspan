@@ -453,6 +453,18 @@ func TestInlineFingerprintPicksTheCredential(t *testing.T) {
 		{"invalid base64", map[string]string{"password": "%%%", "token": b64("tok-1")}, nil, "tok-1"},
 		{"stringData wins", map[string]string{"password": b64("old")}, map[string]string{"password": "new"}, "new"},
 		{"url is not the credential", nil, map[string]string{"database-url": "postgres://db", "api-token": "tok-1"}, "tok-1"},
+		{"kms key before a password", nil, map[string]string{"kms-key": "arn:aws:kms:k", "password": "pw-1"}, "pw-1"},
+		{"public key beside a secret", nil, map[string]string{"public-key": "pub", "signing-secret": "s-1"}, "s-1"},
+		{"password before an api key", nil, map[string]string{"api-key": "k-1", "password": "pw-1"}, "pw-1"},
+		{"only a site key", nil, map[string]string{"recaptcha-site-key": "site", "host": "h"}, ""},
+		{"ssh private key", nil, map[string]string{"ssh-privatekey": "pk-1", "known_hosts": "h"}, "pk-1"},
+		{"capitals", nil, map[string]string{"DBHost": "db", "PGPASSWORD": "pw-1"}, "pw-1"},
+		{"camel case key", nil, map[string]string{"APIHost": "h", "APIKey": "k-1"}, "k-1"},
+		{"aws pair", nil, map[string]string{"AWS_ACCESS_KEY_ID": "AKIA1", "AWS_SECRET_ACCESS_KEY": "sk-1"}, "sk-1"},
+		{"only a host", nil, map[string]string{"host": "db"}, ""},
+		{"only a username", nil, map[string]string{"username": "admin"}, ""},
+		{"only a url", nil, map[string]string{"database-url": "postgres://db"}, ""},
+		{"an empty key still counts", nil, map[string]string{"host": "", "value": "v-1"}, ""},
 	}
 	salt := []byte("0123456789abcdef0123456789abcdef")
 	for _, tt := range tests {

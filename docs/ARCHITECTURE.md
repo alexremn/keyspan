@@ -119,10 +119,13 @@ recomputes correlation over the current graph.
 A value gets no fingerprint when it is a placeholder: empty, cut short (`...`),
 masked (`***`, `XXXX`), a template (`<password>`, `${VAR}`, `{{ ... }}`) or a
 word such as `REDACTED` or `CHANGEME`. With `--fingerprint-inline`, a Kubernetes
-Secret is fingerprinted by the value of its first key, by name, whose last word
-names a credential (`password`, `tls.key`, `api-token`; not `url`), else by its
-only value if it has one key, else not at all. Known limit: a Secret has one
-fingerprint, so only that value is compared.
+Secret is fingerprinted by the value of its first key, by name, that ends in a
+word for a secret (`password`, `PGPASSWORD`, `api-token`, `ssh-privatekey`), else
+in `key` or `auth` unless it is a public, site or KMS key (`tls.key`, `APIKey`);
+else by its only value, if it has one key that names no user or place (`host`,
+`username`, `database-url`); else not at all. Known limit: a Secret has one
+fingerprint, so only that value is compared, and adding a key that ranks first
+changes which one.
 
 `fingerprint-match` and `name-match` link a group as a star: each member to
 the member that ranks first (the hub): a scanned secret before a finding's,

@@ -6,6 +6,8 @@ metadata:
 type: Opaque
 stringData:
   AWS_ACCESS_KEY_ID: AKIAIOSFODNN7EXAMPLE
+  AWS_SECRET_ACCESS_KEY: AKIAIOSFODNN7EXAMPLE
+  region: eu-west-1
 ---
 apiVersion: apps/v1
 kind: Deployment

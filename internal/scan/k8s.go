@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -347,9 +348,10 @@ func (s *k8sScanner) scanSecret(doc map[string]any, _ string) ([]graph.Node, []g
 // fingerprintInlineSecret returns the HMAC fingerprint of the Secret's
 // credential, or "" when it cannot tell which value that is. stringData wins
 // over data for the same key, as in Kubernetes. The credential is the value of
-// the first key, by name, that names one (password, tls.key, api-token), else
-// the only value of a Secret with one key: a shared username or host must not
-// link two Secrets. Placeholders are never used. Raw values are discarded (§4.4).
+// the first key, by name, that names a password, secret or token, else a key
+// that is not public; else the only value of a Secret with one key, unless that
+// key names a user or a place. A shared username or host must not link two
+// Secrets. Placeholders are never used. Raw values are discarded (§4.4).
 func (s *k8sScanner) fingerprintInlineSecret(doc map[string]any) string {
 	keys := map[string]bool{}
 	values := map[string]string{}
@@ -369,31 +371,65 @@ func (s *k8sScanner) fingerprintInlineSecret(doc map[string]any) string {
 			values[k] = raw
 		}
 	}
-	for _, k := range slices.Sorted(maps.Keys(values)) {
-		if namesCredential(k) && !isPlaceholder(values[k]) {
-			return normalize.Fingerprint(s.opts.Salt, values[k])
+	sorted := slices.Sorted(maps.Keys(values))
+	for _, rank := range []int{credentialSecret, credentialKey} {
+		for _, k := range sorted {
+			if credentialRank(k) == rank && !isPlaceholder(values[k]) {
+				return normalize.Fingerprint(s.opts.Salt, values[k])
+			}
 		}
 	}
-	if len(keys) != 1 {
+	if len(keys) != 1 || len(sorted) != 1 || namesWhoOrWhere(sorted[0]) || isPlaceholder(values[sorted[0]]) {
 		return ""
 	}
-	for _, raw := range values {
-		if !isPlaceholder(raw) {
-			return normalize.Fingerprint(s.opts.Salt, raw)
-		}
-	}
-	return ""
+	return normalize.Fingerprint(s.opts.Salt, values[sorted[0]])
 }
 
-// namesCredential reports whether a Secret key names a credential: its last
-// word is one, other than url or uri, which also name where a service is.
-func namesCredential(key string) bool {
-	words := wordRe.FindAllString(key, -1)
-	if len(words) == 0 {
-		return false
+const (
+	credentialNone = iota
+	credentialSecret
+	credentialKey
+)
+
+// secretEndings end a key that holds a secret, compared in lower case without
+// separators, so that PGPASSWORD and ssh-privatekey count.
+var secretEndings = []string{"password", "passwd", "passphrase", "pwd", "secret", "token",
+	"privatekey", "credential", "credentials", "dsn", "webhook"}
+
+// publicWords mark a key whose value is not secret, such as a public key, a
+// reCAPTCHA site key or a KMS key ARN.
+var publicWords = map[string]bool{"public": true, "site": true, "kms": true, "arn": true}
+
+// whoOrWhereEndings end a key that names a user or a place, not a credential.
+var whoOrWhereEndings = []string{"user", "name", "login", "email", "host", "url", "uri",
+	"port", "endpoint", "region", "address"}
+
+// credentialRank says whether a Secret key names a password, secret or token
+// (credentialSecret), another key (credentialKey), or no credential.
+func credentialRank(key string) int {
+	k := strings.ToLower(nonAlnum.ReplaceAllString(key, ""))
+	if hasAnySuffix(k, secretEndings) {
+		return credentialSecret
 	}
-	last := strings.ToLower(words[len(words)-1])
-	return credentialWords[last] && last != "url" && last != "uri"
+	if !strings.HasSuffix(k, "key") && !strings.HasSuffix(k, "auth") {
+		return credentialNone
+	}
+	for _, w := range wordRe.FindAllString(key, -1) {
+		if publicWords[strings.ToLower(w)] {
+			return credentialNone
+		}
+	}
+	return credentialKey
+}
+
+func namesWhoOrWhere(key string) bool {
+	return hasAnySuffix(strings.ToLower(nonAlnum.ReplaceAllString(key, "")), whoOrWhereEndings)
+}
+
+var nonAlnum = regexp.MustCompile(`[^A-Za-z0-9]`)
+
+func hasAnySuffix(s string, suffixes []string) bool {
+	return slices.ContainsFunc(suffixes, func(x string) bool { return strings.HasSuffix(s, x) })
 }
 
 // storeSecretNode builds the Secret node for a backend key in the secret store

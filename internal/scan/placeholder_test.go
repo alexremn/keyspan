@@ -11,7 +11,7 @@ func TestIsPlaceholder(t *testing.T) {
 	placeholders := []string{
 		"", "REDACTED", " REDACTED ", "redacted", "[REDACTED]", "<redacted>", "REMOVED", "AKIA...", "abc…",
 		"***", "********", "AK****************QZ", "XXXXXXXX", "----", "CHANGEME", "changeme", "change-me",
-		"CHANGE_ME", "<password>", "${DB_PASSWORD}", "{{ .Values.pw }}", "$(cat pw)", "todo", "TBD",
+		"CHANGE_ME", "<password>", "${DB_PASSWORD}", "{{ .Values.pw }}", "$(cat pw)", "todo", "TBD", "••••••••", "●●●●",
 	}
 	for _, v := range placeholders {
 		if !isPlaceholder(v) {
@@ -20,7 +20,7 @@ func TestIsPlaceholder(t *testing.T) {
 	}
 	values := []string{
 		"changeme-7f3a", "hunter2", "password", "admin", "aa", "a**b", "<a>1</a>", "c3VwZXI=",
-		"-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----", "abc...def",
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----", "abc...def", "ééé-1",
 	}
 	for _, v := range values {
 		if isPlaceholder(v) {

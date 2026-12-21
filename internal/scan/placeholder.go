@@ -29,8 +29,9 @@ func isPlaceholder(raw string) bool {
 	switch {
 	case v == "", strings.HasSuffix(v, "..."), strings.HasSuffix(v, "…"), strings.Contains(v, "***"), templateRe.MatchString(v):
 		return true
-	case len(v) >= 3 && strings.Count(v, v[:1]) == len(v):
-		return true
+	}
+	if r := []rune(v); len(r) >= 3 && strings.Count(v, string(r[0])) == len(r) {
+		return true // one character repeated: xxxx, ----, ••••
 	}
 	return placeholderWords[notAlnum.ReplaceAllString(v, "")]
 }
