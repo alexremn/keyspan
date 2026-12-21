@@ -39,12 +39,13 @@ type Store struct {
 
 // Open opens (or initializes) the keyspan DB at path. It enforces 0600 perms,
 // WAL/FK/busy-timeout pragmas, single-writer, schema versioning, and a per-DB salt.
+// secure_delete overwrites deleted rows, so they do not stay readable in the file.
 func Open(path string) (*Store, error) {
 	if err := ensureFile(path); err != nil {
 		return nil, err
 	}
 
-	dsn := sqliteURI(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	dsn := sqliteURI(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=secure_delete(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
