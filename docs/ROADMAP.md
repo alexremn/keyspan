@@ -28,7 +28,7 @@ repositories.
 - Secrets read in different GitHub environments are told apart from each other
   and from a repository secret of the same name.
 
-## v1.4 — old reports
+## v1.4 — old reports (shipped)
 
 - `ingest --name` gives a report a name that outlives its path, and `forget`
   removes a source, so the findings of old reports stop adding up.
