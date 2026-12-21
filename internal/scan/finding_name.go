@@ -39,7 +39,6 @@ const (
 	maxNameWords     = 6
 	maxWordLen       = 16
 	maxDigitsPerPart = 2
-	redactedValue    = "REDACTED"
 )
 
 // assignedName returns the name the secret is assigned to in match, such as
@@ -89,12 +88,6 @@ func countDigits(s string) int {
 	return n
 }
 
-// isRedacted reports whether a report left out the value: empty, REDACTED, or
-// cut short with "...".
-func isRedacted(raw string) bool {
-	return raw == "" || raw == redactedValue || strings.HasSuffix(raw, "...")
-}
-
 // findingSecret builds the Secret node a finding was detected as. raw is
 // fingerprinted then discarded. A named secret is keyed by its value and name,
 // a rule-named one by its value; a redacted one stays apart, keyed by location.
@@ -109,7 +102,7 @@ func findingSecret(salt []byte, tool, locID, raw, name, rule string) graph.Node 
 		n.Attrs["name_source"] = "match"
 	}
 	key := "finding:" + tool + ":" + locID
-	if !isRedacted(raw) {
+	if !isPlaceholder(raw) {
 		n.Fingerprint = normalize.Fingerprint(salt, raw)
 		key = "fp:" + n.Fingerprint
 		if name != "" {
