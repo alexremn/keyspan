@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-21
+
 Scan an existing database's folders again to get owners from CODEOWNERS; the
 database does not need to be recreated.
 
@@ -18,7 +20,8 @@ database does not need to be recreated.
   cannot be used are skipped with one warning, and a file over GitHub's 3 MB
   limit or 20,000 rules is ignored with a warning.
 - The GitHub Action's comment has an `Owners` column when `reveal-names` is on.
-  Public repositories never show it.
+  Public repositories never show it. Pin the Action as
+  `alexremn/keyspan/action@v1.2.0` to get it.
 
 ### Changed
 
@@ -269,7 +272,8 @@ database does not need to be recreated.
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/alexremn/keyspan/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/alexremn/keyspan/compare/v1.0.7...v1.1.0
 [1.0.7]: https://github.com/alexremn/keyspan/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/alexremn/keyspan/compare/v1.0.5...v1.0.6
