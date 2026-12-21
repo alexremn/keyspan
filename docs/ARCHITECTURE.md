@@ -86,7 +86,8 @@ recomputes correlation over the current graph.
 | `name-match` | names match under name-grade normalization | 0.55 | Low |
 
 `fingerprint-match` and `name-match` link a group as a star: each member to
-the member with the lowest id (the hub), so the widest-path search joins every
+the member that ranks first (the hub): a scanned secret before a finding's,
+whose id is salted per database, then the lowest id, so the widest-path search joins every
 pair at the rule's confidence with n-1 edges instead of n(n-1)/2. A path between
 two members that are not the hub passes through it, so a consumer can show two
 hops of one rule (`A ~ hub`, `hub ~ B`). The rules run from the highest
@@ -115,10 +116,13 @@ was detected as):
 
 1. Build the identity cluster via **widest-path (maximin)** search over
    `correlates` edges — a max-heap on the bottleneck confidence of the best path;
-   keep nodes whose path bottleneck ≥ `--min-confidence`. The heap expands equal
-   bottlenecks in node-ID order, and a node keeps, among the equal ways to reach
-   it seen before it is finalized, the one from the lowest predecessor id, then
-   the lowest edge id, so the result never depends on load order.
+   keep nodes whose path bottleneck ≥ `--min-confidence`. Wherever a tie falls
+   to the node id, a scanned secret ranks before a finding's, then the lower id
+   wins: the heap expands equal bottlenecks in that order, a node keeps, among
+   the equal ways to reach it seen before it is finalized, the one from the
+   predecessor that ranks first, then the lowest edge id, and the cluster is
+   listed in that order. The result never depends on load order, and a
+   finding's per-database id never decides between scanned secrets.
 2. Collect consumers by following incoming structural edges (conf 1.0), so a
    consumer's path confidence equals the bottleneck of the `correlates` hops.
 3. Collect owners via outgoing `owned_by` edges.

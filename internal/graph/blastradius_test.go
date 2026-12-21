@@ -462,3 +462,84 @@ func TestBlastRadiusIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// brFinding builds a finding's secret (name_source set) with the given id.
+func brFinding(id string) Node {
+	return Node{ID: id, Type: NodeSecret, Name: id, Attrs: map[string]string{"name_source": "match"}}
+}
+
+// brScanned builds a scanned secret with the given id.
+func brScanned(id string) Node {
+	return Node{ID: id, Type: NodeSecret, Name: id, Attrs: map[string]string{}}
+}
+
+// brGraph adds nodes and edges to a new graph.
+func brGraph(nodes []Node, edges []Edge) *Graph {
+	g := New()
+	for _, n := range nodes {
+		g.AddNode(n)
+	}
+	for _, e := range edges {
+		g.AddEdge(e)
+	}
+	return g
+}
+
+func TestClusterListsScannedSecretsBeforeFindings(t *testing.T) {
+	// Arrange: the finding's secret has the lowest ID.
+	start, other, finding := brScanned("m"), brScanned("z"), brFinding("a")
+	g := brGraph([]Node{start, other, finding},
+		[]Edge{brCorrelate(start, other, 0.55), brCorrelate(start, finding, 0.55)})
+
+	// Act
+	r := g.BlastRadius(start.ID, 0.50)
+
+	// Assert
+	var got []string
+	for _, n := range r.Cluster {
+		got = append(got, n.ID)
+	}
+	if want := []string{"m", "z", "a"}; !slices.Equal(got, want) {
+		t.Errorf("cluster = %v, want %v", got, want)
+	}
+}
+
+func TestEqualPathsPreferAScannedPredecessor(t *testing.T) {
+	// Arrange: end is reached at 0.55 through the finding f (whose ID sorts
+	// first) or through the scanned x; f is expanded first, at 0.95.
+	start, f, x, end := brScanned("s"), brFinding("a"), brScanned("b"), brScanned("c")
+	use := brConsumer("gha:end")
+	g := brGraph([]Node{start, f, x, end, use}, []Edge{
+		brCorrelate(start, f, 0.95), brCorrelate(f, end, 0.55),
+		brCorrelate(start, x, 0.55), brCorrelate(x, end, 0.95),
+		brStructural(use, end, EdgeReferences),
+	})
+
+	// Act
+	chain := brConsumerIDs(g.BlastRadius(start.ID, 0.50))[use.ID].Chain
+
+	// Assert
+	if len(chain) != 3 || otherEnd(chain[0], start.ID) != x.ID {
+		t.Errorf("chain = %v, want start ~ x ~ end", brChainIDs(chain))
+	}
+}
+
+func TestEqualBottlenecksExpandScannedSecretsFirst(t *testing.T) {
+	// Arrange: start reaches the finding f and the scanned x at 0.55, and both
+	// reach end (whose ID sorts before x's) at 0.55.
+	start, f, x, end := brScanned("s"), brFinding("a"), brScanned("c"), brScanned("b")
+	use := brConsumer("gha:end")
+	g := brGraph([]Node{start, f, x, end, use}, []Edge{
+		brCorrelate(start, f, 0.55), brCorrelate(f, end, 0.55),
+		brCorrelate(start, x, 0.55), brCorrelate(x, end, 0.55),
+		brStructural(use, end, EdgeReferences),
+	})
+
+	// Act
+	chain := brConsumerIDs(g.BlastRadius(start.ID, 0.50))[use.ID].Chain
+
+	// Assert
+	if len(chain) != 3 || otherEnd(chain[0], start.ID) != x.ID {
+		t.Errorf("chain = %v, want start ~ x ~ end", brChainIDs(chain))
+	}
+}
