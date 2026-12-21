@@ -36,7 +36,7 @@ recomputes correlation over the current graph.
 
 - **Node types:** `Secret`, `Consumer`, `Owner`, `Finding`. A node's id is
   `hex(SHA-256(type ∥ 0x00 ∥ canonicalKey))[:32]` — deterministic, so a rescan
-  gives the same ids. The canonical keys are scoped by where the node lives
+  gives the same ids (finding ids per database, below). The canonical keys are scoped by where the node lives
   (`<repo>` is the scanned folder's label, below; `<name>` is the
   identity-grade name, lowercased and trimmed):
 
@@ -51,8 +51,14 @@ recomputes correlation over the current graph.
   | CODEOWNERS path | `path:<repo>/<pattern>` |
   | Namespace owner | `ns:<namespace>` |
   | CODEOWNERS owner | `team:<owner>`, `user:<owner>` or `email:<owner>` |
-  | Finding | `<tool>:<location>`: gitleaks `<gitleaks fingerprint>:<column>`, trufflehog `<file>:<line>:<detector>:<report line>` |
-  | Finding's secret | `fp:<fingerprint>[#<name>]`; a redacted value `finding:<tool>:<location>` |
+  | Finding | `<tool>:<location key>` |
+  | Finding's secret | `fp:<fingerprint>[#<name>]`; a redacted value `finding:<tool>:<location key>` |
+
+  A finding's location key is `HMAC-SHA-256(db_salt, location)` (hex, 128-bit)
+  over gitleaks `<gitleaks fingerprint>:<column>` or trufflehog
+  `<file>:<line>:<detector>:<report line>`, so its ID does not reveal the
+  hidden file and line. Finding IDs, like fingerprints, differ per database;
+  rescans of one database give the same ids.
 
   In `<repo>`, `<namespace>`, `<kind>`, `<name>`, `<container>`, `<store>` and
   `<store kind>`, `%`, `/` and `#` are written `%25`, `%2F` and `%23`, so a

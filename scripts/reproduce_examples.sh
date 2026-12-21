@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/reproduce_examples.sh — regenerates the committed sample outputs and
-# asserts the quickstart in examples/README.md reproduces them byte-for-byte.
+# asserts the quickstart in examples/README.md reproduces them byte-for-byte,
+# apart from the IDs (see normalize).
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,6 +26,20 @@ got_html="$work/blast-radius.html"
 "$bin" --db "$db" --format json  blast-radius name:DATABASE_PASSWORD > "$got_json"
 "$bin" --db "$db" --format html  blast-radius name:DATABASE_PASSWORD > "$got_html"
 
+# Finding IDs are salted per database, so outputs are compared after replacing
+# every 32-hex ID by ID<n>, numbered in order of first appearance. The HTML's
+# base64 payload is decoded first so the IDs inside it are compared too.
+normalize() {
+  python3 - "$1" <<'PY'
+import base64, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+text = re.sub(r'(id="keyspan-data">)([A-Za-z0-9+/=]+)(<)',
+              lambda m: m.group(1) + base64.b64decode(m.group(2)).decode("utf-8") + m.group(3), text)
+ids = {}
+sys.stdout.write(re.sub(r'\b[0-9a-f]{32}\b', lambda m: ids.setdefault(m.group(0), "ID%d" % len(ids)), text))
+PY
+}
+
 fail=0
 if ! grep -qF 'linked by' "$got_txt"; then
   echo "examples/outputs/blast-radius.txt: no 'linked by' line explains a correlated consumer" >&2
@@ -35,7 +50,7 @@ for pair in "examples/outputs/blast-radius.txt:$got_txt" \
             "examples/outputs/blast-radius.html:$got_html"; do
   committed="${pair%%:*}"
   produced="${pair##*:}"
-  if ! diff -u "$committed" "$produced"; then
+  if ! diff -u <(normalize "$committed") <(normalize "$produced"); then
     echo "MISMATCH: $committed differs from freshly produced output" >&2
     fail=1
   fi

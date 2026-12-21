@@ -34,8 +34,11 @@ const (
 	pair2Secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 )
 
-// pairFinding is the gitleaks location id of the credential-pair finding.
-const pairFinding = "gitleaks:0a1b2c3d4e5f60718293a4b5c6d7e8f900112233:config/creds.txt:aws-secret-key:1:0"
+// pairFile and pairLine locate the credential-pair finding in gitleaks.json.
+const (
+	pairFile = "config/creds.txt"
+	pairLine = "1"
+)
 
 func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	// Capture ALL standard-library log output for the duration of the run.
@@ -124,7 +127,7 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	// rendered so the invariant covers a real QueryResult, not an empty one.
 	// The credential-pair finding's blast radius is rendered too.
 	renderOutputs := map[string][]byte{}
-	for _, ref := range []string{"name:aws-creds", "finding:" + graph.NodeID(graph.NodeFinding, pairFinding)} {
+	for _, ref := range []string{"name:aws-creds", "finding:" + findingAt(t, g2, pairFile, pairLine)} {
 		id, _, err := g2.ResolveRef(ref)
 		if err != nil {
 			t.Fatalf("ResolveRef(%q): %v", ref, err)
@@ -155,6 +158,21 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 			t.Errorf("scanned folder path leaked into %s renderer output", format)
 		}
 	}
+}
+
+// findingAt returns the ID of the one finding node at file:line in g.
+func findingAt(t *testing.T, g *graph.Graph, file, line string) string {
+	t.Helper()
+	var ids []string
+	for _, n := range g.Nodes() {
+		if n.Type == graph.NodeFinding && n.Attrs["file"] == file && n.Attrs["line"] == line {
+			ids = append(ids, n.ID)
+		}
+	}
+	if len(ids) != 1 {
+		t.Fatalf("findings at %s:%s = %v, want one", file, line, ids)
+	}
+	return ids[0]
 }
 
 // decodeHTMLPayload returns the base64 keyspan-data payload of an HTML report
@@ -306,4 +324,54 @@ func fingerprintedSecrets(g *graph.Graph) int {
 		}
 	}
 	return n
+}
+
+func TestFindingIDsDoNotRevealTheirLocation(t *testing.T) {
+	// Arrange: a dir-mode gitleaks report (no commit in the fingerprint), whose
+	// plain location is easy to guess: file, rule, line and column.
+	dir := t.TempDir()
+	report := filepath.Join(dir, "gitleaks.json")
+	const fp = "config/app.env:generic-api-key:3"
+	content := `[{"RuleID":"generic-api-key","File":"config/app.env","StartLine":3,"StartColumn":7,` +
+		`"Fingerprint":"` + fp + `","Secret":"REDACTED","Match":"DB_PASSWORD=REDACTED"}]`
+	if err := os.WriteFile(report, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "keyspan.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	// Act
+	nodes, edges, err := scan.NewGitleaksIngester(st.Salt()).Ingest(context.Background(), report)
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	g := graph.New()
+	for _, n := range nodes {
+		g.AddNode(n)
+	}
+	for _, e := range edges {
+		g.AddEdge(e)
+	}
+	outputs := renderEverySecret(t, g)
+
+	// Assert: neither the finding's ID nor its redacted secret's is the plain
+	// location's hash.
+	for _, id := range []string{
+		graph.NodeID(graph.NodeFinding, "gitleaks:"+fp+":7"),
+		graph.NodeID(graph.NodeSecret, "finding:gitleaks:"+fp+":7"),
+	} {
+		for _, n := range nodes {
+			if n.ID == id {
+				t.Errorf("node %s (%s) is keyed by its plain location", n.ID, n.Type)
+			}
+		}
+		for name, out := range outputs {
+			if bytes.Contains(out, []byte(id)) {
+				t.Errorf("%s output holds the plain-location ID %s", name, id)
+			}
+		}
+	}
 }

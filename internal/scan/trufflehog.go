@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/alexremn/keyspan/internal/graph"
+	"github.com/alexremn/keyspan/internal/normalize"
 )
 
 // truffleResult is the subset of a trufflehog JSON-lines result keyspan reads.
@@ -85,7 +86,8 @@ func (t *truffleIngester) Ingest(_ context.Context, reportPath string) ([]graph.
 // column, so idx tells apart two results of one detector on one line.
 func (t *truffleIngester) recordToGraph(rec truffleResult, idx int) (graph.Node, graph.Node, graph.Edge) {
 	fs := rec.SourceMetadata.Data.Filesystem
-	locID := fmt.Sprintf("%s:%d:%s:%d", fs.File, fs.Line, rec.DetectorName, idx)
+	// Keyed through the DB salt, so the ID does not reveal the file and line.
+	locID := normalize.Fingerprint(t.salt, fmt.Sprintf("%s:%d:%s:%d", fs.File, fs.Line, rec.DetectorName, idx))
 	findingID := graph.NodeID(graph.NodeFinding, "trufflehog:"+locID)
 	finding := graph.Node{
 		ID:   findingID,
