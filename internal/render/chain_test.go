@@ -81,6 +81,34 @@ func TestHumanRenderShowsLink(t *testing.T) {
 	}
 }
 
+func TestHumanRenderScopesEachEndOfALink(t *testing.T) {
+	// Arrange: same-named secrets in two repos, and a finding's secret.
+	r := linkedResult("name-match", 0.55, nil)
+	r.Start.Name, r.Start.Attrs = "NPM_TOKEN", map[string]string{"surface": "gha", "repo": "web"}
+	r.Cluster = []graph.Node{r.Start, {ID: "s2", Type: graph.NodeSecret, Name: "NPM_TOKEN",
+		Attrs: map[string]string{"surface": "k8s", "repo": "api", "namespace": "prod\x1b"}}}
+	r.Consumers = r.Consumers[:1]
+	finding := graph.Node{ID: "s3", Type: graph.NodeSecret, Name: "NPM_TOKEN", Attrs: map[string]string{"source": "gitleaks"}}
+	r.Cluster = append(r.Cluster, finding)
+	hop := r.Consumers[0].Chain[0]
+	hop2 := graph.Edge{ID: "e-2", Src: "s2", Dst: "s3", Type: graph.EdgeCorrelates, Confidence: 0.55,
+		Provenance: graph.Provenance{RuleID: "name-match"}}
+	r.Consumers[0].Chain = []graph.Edge{hop, hop2, r.Consumers[0].Chain[1]}
+
+	// Act
+	out := renderAs(t, "human", r)
+
+	// Assert
+	for _, want := range []string{
+		"linked by name-match (0.55): NPM_TOKEN (gha web) ~ NPM_TOKEN (k8s api/prod\\x1b)\n",
+		"linked by name-match (0.55): NPM_TOKEN (k8s api/prod\\x1b) ~ NPM_TOKEN (gitleaks)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("want %q in:\n%s", want, out)
+		}
+	}
+}
+
 func TestHumanRenderEscapesNamesInLink(t *testing.T) {
 	// Arrange
 	r := linkedResult("name-match", 0.55, nil)

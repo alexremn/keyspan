@@ -58,22 +58,24 @@ DATABASE_PASSWORD
   ├─ gha:.github/workflows/ci.yml#build.migrate  [high 1.00]
   │    references — gha-reference — secrets.DATABASE_PASSWORD referenced in .github/workflows/ci.yml
   ├─ generic-api-key  [low 0.55]
-  │    linked by name-match (0.55): DATABASE_PASSWORD ~ database-password
-  │    linked by name-match (0.55): database-password ~ DATABASE_PASSWORD
+  │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
+  │    linked by name-match (0.55): database-password (k8s repo/prod) ~ DATABASE_PASSWORD (gitleaks)
   │    detected_as — detected_as — gitleaks rule "generic-api-key"
   ├─ prod/Deployment/api [api]  [low 0.55]
-  │    linked by name-match (0.55): DATABASE_PASSWORD ~ database-password
+  │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
   │    mounts — mounts — volume.secret
   │    owners: prod
   ├─ prod/ExternalSecret/db-credentials  [low 0.55]
-  │    linked by name-match (0.55): DATABASE_PASSWORD ~ database-password
+  │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
   │    syncs — syncs — spec.target.name
   │    owners: prod
 ```
 
-Each consumer reached through a correlation has a `linked by` line per hop, so
-the `[low 0.55]` above reads as "the workflow's `DATABASE_PASSWORD` has the same
-name as the Kubernetes Secret `database-password`". Secrets are scoped by where
+Each consumer reached through a correlation has a `linked by` line per hop,
+with each secret's surface, repository and namespace (or, for a finding, its
+tool) in parentheses, so the `[low 0.55]` above reads as "the workflow's
+`DATABASE_PASSWORD` has the same name as the Kubernetes Secret
+`database-password` in `prod`". Secrets are scoped by where
 they live (repository, namespace, secret store), so equal names in different
 places are linked at 0.55, never merged. Owners are **Kubernetes namespace**
 owners (e.g. `prod`) reachable via `owned_by` edges from consumer nodes.
