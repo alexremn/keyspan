@@ -1,4 +1,4 @@
-# Test change: checks that the Action comments on a pull request.
+# Test change 2: checks that the Action updates its comment on a second push.
 name: ci
 on: [push]
 jobs:
