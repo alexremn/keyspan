@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The environment of a secret is shown in `list` (also as the JSON field
   `environment`), in `blast-radius` and `export` in every format, and in the
   heading of the GitHub Action's comment when `reveal-names` is on.
+- Release archives contain `THIRD_PARTY_NOTICES.txt`, the licences of everything
+  in the binary.
 
 ### Fixed
 

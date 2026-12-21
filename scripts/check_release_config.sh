@@ -27,6 +27,26 @@ for plat in linux darwin windows amd64 arm64; do
   grep -qF "$plat" "$g" || { echo "goreleaser: missing platform $plat" >&2; fail=1; }
 done
 
+# Archives must carry the licences of what the binary contains.
+grep -qF 'scripts/third_party_notices.sh' "$g" || { echo "goreleaser: before.hooks does not write the third-party notices" >&2; fail=1; }
+grep -qF -- '- THIRD_PARTY_NOTICES.txt' "$g"    || { echo "goreleaser: archives lack THIRD_PARTY_NOTICES.txt" >&2; fail=1; }
+notices="$(mktemp)"
+trap 'rm -f "$notices"' EXIT
+if bash scripts/third_party_notices.sh "$notices"; then
+  modules="$(for os in linux darwin windows; do
+    GOOS=$os CGO_ENABLED=0 go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/keyspan
+  done | sort -u)"
+  while IFS= read -r want; do
+    grep -qxF "== $want" "$notices" || { echo "notices: missing $want" >&2; fail=1; }
+  done <<< "$modules"$'\n''Go standard library'$'\n''Cytoscape.js'
+  # A module can hold more than one licence: modernc.org/sqlite has SQLite's too.
+  for want in LICENSE-SQLITE 'The Cytoscape Consortium' 'The Go Authors'; do
+    grep -qF "$want" "$notices" || { echo "notices: missing \"$want\"" >&2; fail=1; }
+  done
+else
+  echo "third_party_notices.sh failed" >&2; fail=1
+fi
+
 r=.github/workflows/release.yml
 grep -qF 'attest-build-provenance' "$r"  || { echo "release: missing build provenance attestation" >&2; fail=1; }
 grep -qF 'subject-checksums' "$r"        || { echo "release: missing provenance subject-checksums" >&2; fail=1; }
