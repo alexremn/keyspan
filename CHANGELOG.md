@@ -126,6 +126,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `/` or `#` in a scan name (`--name owner/repo`) or in a name read from a
   manifest can no longer make two secrets or consumers from different places
   one node: such characters are escaped in node keys.
+- A finding's ID, and a redacted finding's secret ID, no longer hash the plain
+  location the finding hides: the location is keyed through the database's
+  salt, so an ID printed without `--include-locations` cannot be guessed back
+  to its file and line. Finding IDs now differ from one database to another,
+  as fingerprint-keyed secrets already did; `finding:<id>` refs stay valid
+  within one database.
 - `--out` now sets an existing file to `0600` before writing the report into
   it, as it already did for a new file; a file left `0644` stayed readable by
   other users.

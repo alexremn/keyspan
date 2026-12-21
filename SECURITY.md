@@ -36,6 +36,11 @@ artifacts it **writes** are sensitive and must be handled as confidential:
   and a finding's file and line in every format, human included; enabling
   `--include-locations` makes reports more sensitive. Workflow paths stay in
   consumer names, since they identify the consumer.
+- A finding's ID, and the ID of a redacted finding's secret, is keyed by its
+  location through the per-database salt (`HMAC-SHA-256(db_salt, location)`),
+  so an ID printed without `--include-locations` cannot be hashed back to the
+  file and line it hides. These IDs therefore differ from one database to the
+  next.
 - On public repositories, the GitHub Action always hides secret names and
   locations, whatever its inputs say, because a blast-radius comment can leak
   infra topology.
