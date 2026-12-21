@@ -122,6 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `/` or `#` in a scan name (`--name owner/repo`) or in a name read from a
   manifest can no longer make two secrets or consumers from different places
   one node: such characters are escaped in node keys.
+- `--out` now sets an existing file to `0600` before writing the report into
+  it, as it already did for a new file; a file left `0644` stayed readable by
+  other users.
 
 ## [1.0.7] - 2026-12-07
 

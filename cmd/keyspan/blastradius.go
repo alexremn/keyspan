@@ -120,5 +120,10 @@ func outputWriter(cmd *cobra.Command) (w interface {
 	if err != nil {
 		return nil, nil, fmt.Errorf("open --out file: %w", err)
 	}
+	// An existing file keeps its mode on open; tighten it like a new one.
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("chmod --out file: %w", err)
+	}
 	return f, func() { _ = f.Close() }, nil
 }
