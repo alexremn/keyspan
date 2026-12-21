@@ -87,11 +87,16 @@ recomputes correlation over the current graph.
   of its own, with the environment in its `environment` attribute. `<environment>`
   is the name, lowercased and trimmed, as GitHub ignores its case. For a name set
   by an expression it is `<path>#<expression>`, plus `#<job>` when the expression
-  reads `matrix`, `strategy` or `github.job`: elsewhere an expression has one
-  value per run in one file, and two files are never assumed to agree. A secret
+  reads `matrix`, `strategy` or `github.job` (or `github` other than as
+  `github.<name>`): elsewhere an expression has one value per run in one file, and
+  two files are never assumed to agree. The parts are escaped before they are
+  joined, and the attribute then reads `<expression> in <file>[#<job>]`.
+  `GITHUB_*` names never get an environment, as GitHub reserves them. A secret
   in a workflow-level `env` is read once in each environment of the workflow's
   jobs, as the runner evaluates it in every job; jobs that call a reusable
-  workflow have no `env` and do not count.
+  workflow have no `env` and do not count. A job whose environment text is over
+  1,000 characters is skipped, and a scan stops at 50,000 references to GitHub
+  secrets, each with a warning.
 - **Known limit:** a workflow does not show whether an environment defines a
   secret, so keyspan does not say which value a job gets: equal names in the
   environments and in the repository are linked by `name-match` at 0.55.

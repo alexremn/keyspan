@@ -23,9 +23,25 @@ var (
 	// secretsWordRe matches the secrets context itself, not a property or a longer name.
 	secretsWordRe = regexp.MustCompile(`(?i)(?:^|[^\w.-])secrets(?:$|[^\w-])`)
 
-	// perJobRe matches the contexts whose value differs between the jobs of one run.
-	perJobRe = regexp.MustCompile(`(?i)\b(?:matrix|strategy|github\.job)\b`)
+	// literalRe matches a quoted literal ('' escapes a quote).
+	literalRe = regexp.MustCompile(`'(?:[^']|'')*'`)
+
+	// perJobRe matches, in an expression without its literals, a context whose
+	// value differs between the jobs of one run: matrix, strategy, github.job, or
+	// github used other than as github.NAME.
+	perJobRe = regexp.MustCompile(`(?i)(?:^|[^\w.-])(?:(?:matrix|strategy)(?:$|[^\w-])|github\s*(?:\.\s*job(?:$|[^\w-])|[^\s.\w-]|$))`)
 )
+
+// differsPerJob reports whether an expression in text can have another value in
+// each job of one run.
+func differsPerJob(text string) bool {
+	for _, expr := range exprRe.FindAllStringSubmatch(text, -1) {
+		if perJobRe.MatchString(literalRe.ReplaceAllString(expr[1], " ")) {
+			return true
+		}
+	}
+	return false
+}
 
 // secretRefs returns the distinct secret names, as written and sorted, that the
 // expressions in v's strings refer to.

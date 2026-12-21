@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
@@ -24,10 +25,19 @@ const (
 	ghaReferenceRuleID   = "gha-reference"
 	ghaEnvIndirectRuleID = "gha-env-indirection"
 	ghaWorkflowsRelpath  = ".github/workflows"
+
+	// maxEnvironmentLen bounds the text put on every secret of a job. GitHub
+	// allows 255 characters in a name; an expression can be longer.
+	maxEnvironmentLen = 1000
+
+	// maxGHAReferences bounds a scan: a file of a few KB can multiply its
+	// workflow-level secrets by its environments. 60 real repos have 448 in all.
+	maxGHAReferences = 50000
 )
 
 type ghaScanner struct {
 	opts ScanOptions
+	refs int // secret references emitted by the current Scan
 }
 
 func newGHAScanner(opts ScanOptions) *ghaScanner { return &ghaScanner{opts: opts} }
@@ -66,6 +76,7 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 		edges = append(edges, e)
 	}
 
+	s.refs = 0
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
@@ -73,6 +84,9 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 		s.scanWorkflowFile(r, entry, addNode, addEdge)
 	}
 
+	if s.refs > maxGHAReferences {
+		s.opts.warn(ghaWorkflowsRelpath, fmt.Sprintf("over %d secret references; the rest are ignored", maxGHAReferences))
+	}
 	return nodes, edges, nil
 }
 
@@ -137,9 +151,19 @@ func (s *ghaScanner) scanWorkflowFile(
 	}
 
 	jobs := asMap(wf["jobs"])
+	environments := map[string]ghaEnvironment{}
+	for jobName, job := range jobs {
+		if e, ok := jobEnvironment(relpath, jobName, asMap(job)); ok {
+			environments[jobName] = e
+		}
+	}
+	if len(environments) < len(jobs) {
+		s.opts.warn(relpath, "a job's environment name is too long; its secrets are ignored")
+	}
+
 	if refs := secretRefs(without(wf, "on", "jobs")); len(refs) > 0 {
 		consumerID := s.addConsumer(relpath, map[string]string{"file": relpath}, addNode)
-		for _, environment := range workflowEnvironments(relpath, jobs) {
+		for _, environment := range workflowEnvironments(jobs, environments) {
 			for _, secretName := range refs {
 				s.emitSecretReference(consumerID, secretName, environment, relpath, ghaReferenceRuleID, addNode, addEdge)
 			}
@@ -147,14 +171,15 @@ func (s *ghaScanner) scanWorkflowFile(
 	}
 
 	wfEnv := envSecrets(wf["env"])
-	for _, jobName := range sortedKeys(jobs) {
-		s.scanJob(relpath, jobName, asMap(jobs[jobName]), wfEnv, addNode, addEdge)
+	for _, jobName := range sortedKeys(environments) {
+		s.scanJob(relpath, jobName, asMap(jobs[jobName]), environments[jobName], wfEnv, addNode, addEdge)
 	}
 }
 
 func (s *ghaScanner) scanJob(
 	relpath, jobName string,
 	job map[string]any,
+	environment ghaEnvironment,
 	wfEnv map[string][]string,
 	addNode func(graph.Node),
 	addEdge func(graph.Edge),
@@ -165,7 +190,6 @@ func (s *ghaScanner) scanJob(
 	}
 
 	jobRef := relpath + "#" + jobName
-	environment := jobEnvironment(relpath, jobName, job)
 	if refs := secretRefs(without(job, "steps")); len(refs) > 0 {
 		consumerID := s.addConsumer(jobRef, map[string]string{"file": relpath, "job": jobName}, addNode)
 		for _, secretName := range refs {
@@ -194,48 +218,62 @@ func (s *ghaScanner) scanJob(
 
 // ghaEnvironment is the GitHub environment a job runs in; the zero value is none.
 type ghaEnvironment struct {
-	key  string // what tells it from the repo's other environments, unescaped
-	name string // the name or expression as written
+	key  string // its part of a secret's canonical key, escaped
+	name string // what to show: the name, or the expression and where it is
 }
 
-// jobEnvironment returns the job's environment. GitHub ignores the case of a
-// name. An expression has one value per file in a run, or one per job when it
-// reads a context that differs per job; two files are never assumed to agree.
-func jobEnvironment(relpath, jobName string, job map[string]any) ghaEnvironment {
+// jobEnvironment returns the job's environment, or false when its text is too
+// long to store. GitHub ignores the case of a name. An expression has one value
+// per file in a run, or one per job when it reads a context that differs per
+// job; two files are never assumed to agree.
+func jobEnvironment(relpath, jobName string, job map[string]any) (ghaEnvironment, bool) {
 	value := job["environment"]
 	if m := asMap(value); m != nil {
 		value = m["name"]
 	}
 	name, _ := value.(string)
 	name = strings.TrimSpace(name)
+	if len(name) > maxEnvironmentLen {
+		return ghaEnvironment{}, false
+	}
 	if !strings.Contains(name, "${{") {
-		return ghaEnvironment{key: normalize.IdentityName(name), name: name}
+		return ghaEnvironment{key: keyPart(normalize.IdentityName(name)), name: name}, true
 	}
-	key := relpath + "#" + name
-	if perJobRe.MatchString(name) {
-		key += "#" + jobName
+	// Expressions ignore case too, and the spaces around their body.
+	expr := exprRe.ReplaceAllStringFunc(name, func(e string) string {
+		return "${{" + strings.TrimSpace(e[len("${{"):len(e)-len("}}")]) + "}}"
+	})
+	// Escaped parts hold no '#', so the parts of two keys cannot be confused.
+	e := ghaEnvironment{
+		key:  keyPart(relpath) + "#" + keyPart(normalize.IdentityName(expr)),
+		name: name + " in " + path.Base(relpath),
 	}
-	return ghaEnvironment{key: key, name: name}
+	if differsPerJob(name) {
+		e.key += "#" + keyPart(jobName)
+		e.name += "#" + jobName
+	}
+	return e, true
 }
 
 // workflowEnvironments returns the distinct environments a workflow-level env is
 // evaluated in: the runner does it in each job, with that job's secrets. A job
 // that calls a reusable workflow has no env; with no other job, the result is
-// the zero environment.
-func workflowEnvironments(relpath string, jobs map[string]any) []ghaEnvironment {
+// the zero environment. Jobs missing from environments are left out.
+func workflowEnvironments(jobs map[string]any, environments map[string]ghaEnvironment) []ghaEnvironment {
 	var out []ghaEnvironment
 	seen := map[string]bool{}
+	hasEnv := false
 	for _, jobName := range sortedKeys(jobs) {
-		job := asMap(jobs[jobName])
-		if job["uses"] != nil {
+		if asMap(jobs[jobName])["uses"] != nil {
 			continue
 		}
-		if e := jobEnvironment(relpath, jobName, job); !seen[e.key] {
+		hasEnv = true
+		if e, ok := environments[jobName]; ok && !seen[e.key] {
 			seen[e.key] = true
 			out = append(out, e)
 		}
 	}
-	if len(out) == 0 {
+	if !hasEnv {
 		return []ghaEnvironment{{}}
 	}
 	return out
@@ -298,13 +336,18 @@ func (s *ghaScanner) emitSecretReference(
 	addNode func(graph.Node),
 	addEdge func(graph.Edge),
 ) {
+	if s.refs++; s.refs > maxGHAReferences {
+		return
+	}
+	secretName := normalize.IdentityName(secretRawName)
 	scope := "gha:" + keyPart(s.opts.Repo) + "/"
 	attrs := map[string]string{"repo": s.opts.Repo, "surface": ghaSurface}
-	if environment.key != "" {
-		scope += keyPart(environment.key) + "/"
+	// GitHub makes GITHUB_TOKEN itself and reserves the prefix.
+	if environment.key != "" && !strings.HasPrefix(secretName, "github_") {
+		scope += environment.key + "/"
 		attrs["environment"] = environment.name
 	}
-	secretID := graph.NodeID(graph.NodeSecret, scope+keyPart(normalize.IdentityName(secretRawName)))
+	secretID := graph.NodeID(graph.NodeSecret, scope+keyPart(secretName))
 	addNode(graph.Node{ID: secretID, Type: graph.NodeSecret, Name: secretRawName, Attrs: attrs})
 	edgeID := graph.EdgeID(consumerID, secretID, graph.EdgeReferences)
 	var evidence string

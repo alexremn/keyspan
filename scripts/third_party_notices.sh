@@ -13,7 +13,7 @@ shopt -s nullglob nocaseglob
   # The three systems do not link the same modules.
   modules="$(for os in linux darwin windows; do
     GOOS=$os CGO_ENABLED=0 go list -deps \
-      -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/keyspan
+      -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/keyspan || exit 1
   done | sort -u)"
   while read -r path version dir; do
     licences=("$dir"/licen[cs]e* "$dir"/copying*)
@@ -32,5 +32,8 @@ shopt -s nullglob nocaseglob
   cat "$(go env GOROOT)/LICENSE"
 
   printf '\n== Cytoscape.js\n\n'
+  # Its own licence, then the notices of the parts bundled in it.
   sed '/\*\//q' internal/render/assets/cytoscape.min.js
+  echo
+  grep -Pzo '(?s)/\*!.*?\*/' internal/render/assets/cytoscape.min.js | tr '\0' '\n'
 } > "$out"

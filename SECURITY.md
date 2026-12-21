@@ -82,6 +82,14 @@ treats the start of `Match` as a boundary, so if gitleaks cut a credential at
 be stored as a name. Both need a credential right before another detected
 secret in one `Match`.
 
+## Names Taken from Workflows
+
+keyspan stores and shows workflow files' own names as written: secrets, jobs,
+steps and environments, including the text of an expression that sets an
+environment. A credential written there as plain text is stored too, for example
+in `environment: ${{ inputs.env || '<credential>' }}`. An environment's `url` is
+never stored.
+
 ## Names Taken from CODEOWNERS
 
 An owner in CODEOWNERS is stored and shown as written when it has the form of a

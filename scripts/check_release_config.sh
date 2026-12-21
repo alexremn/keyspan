@@ -34,13 +34,13 @@ notices="$(mktemp)"
 trap 'rm -f "$notices"' EXIT
 if bash scripts/third_party_notices.sh "$notices"; then
   modules="$(for os in linux darwin windows; do
-    GOOS=$os CGO_ENABLED=0 go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/keyspan
+    GOOS=$os CGO_ENABLED=0 go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/keyspan || exit 1
   done | sort -u)"
   while IFS= read -r want; do
     grep -qxF "== $want" "$notices" || { echo "notices: missing $want" >&2; fail=1; }
   done <<< "$modules"$'\n''Go standard library'$'\n''Cytoscape.js'
   # A module can hold more than one licence: modernc.org/sqlite has SQLite's too.
-  for want in LICENSE-SQLITE 'The Cytoscape Consortium' 'The Go Authors'; do
+  for want in LICENSE-SQLITE 'The Cytoscape Consortium' 'Gaetan Renaudeau' 'The Go Authors'; do
     grep -qF "$want" "$notices" || { echo "notices: missing \"$want\"" >&2; fail=1; }
   done
 else
