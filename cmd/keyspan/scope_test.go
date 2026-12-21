@@ -519,3 +519,37 @@ func TestCandidatesWithTheSameExpressionLookDifferent(t *testing.T) {
 		}
 	}
 }
+
+// Two Secrets linked by value must share their credential, not a username.
+func TestInlineSecretsLinkOnlyByCredential(t *testing.T) {
+	secret := func(name, password string) string {
+		return "apiVersion: v1\nkind: Secret\nmetadata: {name: " + name + ", namespace: " + name + "}\n" +
+			"stringData: {username: admin, host: db, password: " + password + "}\n---\n" +
+			"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: " + name + "-app, namespace: " + name + "}\n" +
+			"spec: {template: {spec: {containers: [{name: c, envFrom: [{secretRef: {name: " + name + "}}]}]}}}\n"
+	}
+	tests := []struct {
+		name, otherPassword string
+		linked              bool
+	}{{"same username only", "pw-2", false}, {"same password", "pw-1", true}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetFlags(t)
+			t.Cleanup(func() { flagFingerprintInline = false })
+			repo := scopeRepo(t, "app", map[string]string{"a.yaml": secret("billing", "pw-1"), "b.yaml": secret("search", tt.otherPassword)})
+			for range 20 { // map order is random
+				db := filepath.Join(t.TempDir(), "k.db")
+				if err := scanInto(t, db, "--fingerprint-inline", "scan", repo); err != nil {
+					t.Fatal(err)
+				}
+				out, err := runCLI("--db", db, "blast-radius", "name:billing")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(out, "fingerprint-match"); got != tt.linked {
+					t.Fatalf("linked by value = %v, want %v:\n%s", got, tt.linked, out)
+				}
+			}
+		})
+	}
+}

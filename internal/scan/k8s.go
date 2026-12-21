@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -342,33 +344,56 @@ func (s *k8sScanner) scanSecret(doc map[string]any, _ string) ([]graph.Node, []g
 	return []graph.Node{node}, nil
 }
 
-// fingerprintInlineSecret decodes inline data:/stringData: values, computes the
-// HMAC fingerprint of the FIRST decodable value, and discards the raw literal.
-// The raw value is never returned, stored, or logged (§4.4).
+// fingerprintInlineSecret returns the HMAC fingerprint of the Secret's
+// credential, or "" when it cannot tell which value that is. stringData wins
+// over data for the same key, as in Kubernetes. The credential is the value of
+// the first key, by name, that names one (password, tls.key, api-token), else
+// the only value of a Secret with one key: a shared username or host must not
+// link two Secrets. Placeholders are never used. Raw values are discarded (§4.4).
 func (s *k8sScanner) fingerprintInlineSecret(doc map[string]any) string {
+	keys := map[string]bool{}
+	values := map[string]string{}
 	data, _ := doc["data"].(map[string]any)
-	for _, v := range data {
-		enc, ok := v.(string)
-		if !ok {
-			continue
+	for k, v := range data {
+		keys[k] = true
+		if enc, ok := v.(string); ok {
+			if raw, err := base64.StdEncoding.DecodeString(enc); err == nil {
+				values[k] = string(raw)
+			}
 		}
-		raw, err := base64.StdEncoding.DecodeString(enc)
-		if err != nil {
-			continue
-		}
-		fp := normalize.Fingerprint(s.opts.Salt, string(raw))
-		// raw goes out of scope here and is never persisted.
-		return fp
 	}
 	stringData, _ := doc["stringData"].(map[string]any)
-	for _, v := range stringData {
-		raw, ok := v.(string)
-		if !ok {
-			continue
+	for k, v := range stringData {
+		keys[k] = true
+		if raw, ok := v.(string); ok {
+			values[k] = raw
 		}
-		return normalize.Fingerprint(s.opts.Salt, raw)
+	}
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		if namesCredential(k) && !isPlaceholder(values[k]) {
+			return normalize.Fingerprint(s.opts.Salt, values[k])
+		}
+	}
+	if len(keys) != 1 {
+		return ""
+	}
+	for _, raw := range values {
+		if !isPlaceholder(raw) {
+			return normalize.Fingerprint(s.opts.Salt, raw)
+		}
 	}
 	return ""
+}
+
+// namesCredential reports whether a Secret key names a credential: its last
+// word is one, other than url or uri, which also name where a service is.
+func namesCredential(key string) bool {
+	words := wordRe.FindAllString(key, -1)
+	if len(words) == 0 {
+		return false
+	}
+	last := strings.ToLower(words[len(words)-1])
+	return credentialWords[last] && last != "url" && last != "uri"
 }
 
 // storeSecretNode builds the Secret node for a backend key in the secret store

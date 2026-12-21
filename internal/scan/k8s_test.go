@@ -4,6 +4,7 @@ package scan
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -432,4 +433,49 @@ func TestK8sScannerSkipsUnreadableFiles(t *testing.T) {
 	if strings.Join(warnings, "|") != strings.Join(want, "|") {
 		t.Fatalf("warnings = %v, want %v", warnings, want)
 	}
+}
+
+func TestInlineFingerprintPicksTheCredential(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	tests := []struct {
+		name       string
+		data       map[string]string // base64-encoded as Kubernetes stores it
+		stringData map[string]string
+		want       string // the raw value compared, or "" for none
+	}{
+		{"username and password", map[string]string{"username": b64("admin"), "password": b64("pw-1")}, nil, "pw-1"},
+		{"tls pair", map[string]string{"tls.crt": b64("cert"), "tls.key": b64("key-1")}, nil, "key-1"},
+		{"empty password beside a token", nil, map[string]string{"password": "", "token": "tok-1"}, "tok-1"},
+		{"password and token", nil, map[string]string{"token": "tok-1", "password": "pw-1"}, "pw-1"},
+		{"one key", map[string]string{"value": b64("v-1")}, nil, "v-1"},
+		{"no credential among several", nil, map[string]string{"host": "db", "port": "5432"}, ""},
+		{"one placeholder", nil, map[string]string{"value": "CHANGEME"}, ""},
+		{"invalid base64", map[string]string{"password": "%%%", "token": b64("tok-1")}, nil, "tok-1"},
+		{"stringData wins", map[string]string{"password": b64("old")}, map[string]string{"password": "new"}, "new"},
+		{"url is not the credential", nil, map[string]string{"database-url": "postgres://db", "api-token": "tok-1"}, "tok-1"},
+	}
+	salt := []byte("0123456789abcdef0123456789abcdef")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := map[string]any{"data": toAny(tt.data), "stringData": toAny(tt.stringData)}
+			want := ""
+			if tt.want != "" {
+				want = normalize.Fingerprint(salt, tt.want)
+			}
+			s := newK8sScanner(ScanOptions{FingerprintInline: true, Salt: salt})
+			for range 50 { // map order is random
+				if got := s.fingerprintInlineSecret(doc); got != want {
+					t.Fatalf("fingerprint = %q, want the one of %q", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func toAny(m map[string]string) map[string]any {
+	out := map[string]any{}
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
