@@ -166,7 +166,7 @@ func claimLabels(s *store.Store, targets []scanTarget, explicit bool) error {
 }
 
 func labelTakenError(label, prev, path string) error {
-	return fmt.Errorf("%w: %q was already scanned from %q; use --name to give %q its own name, or delete the DB file if the folder moved",
+	return fmt.Errorf("%w: %q was already scanned from %q; scan %q on its own with --name to give it its own name",
 		errUsage, label, prev, path)
 }
 

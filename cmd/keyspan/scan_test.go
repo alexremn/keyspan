@@ -371,7 +371,7 @@ func TestScanNamesRepoAfterFolder(t *testing.T) {
 
 		err := scanInto(t, dbPath, "scan", a, b)
 
-		want := `"api" was already scanned from ` + strconv.Quote(a) + `; use --name to give ` + strconv.Quote(b) + ` its own name, or delete the DB file if the folder moved`
+		want := `"api" was already scanned from ` + strconv.Quote(a) + `; scan ` + strconv.Quote(b) + ` on its own with --name to give it its own name`
 		if exitCodeFor(err) != exitUsage || !strings.Contains(err.Error(), want) {
 			t.Fatalf("err = %v, want exit 2 with %q", err, want)
 		}
