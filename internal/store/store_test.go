@@ -470,6 +470,31 @@ func TestReplaceSourcesTakesOverTheReplacedLabel(t *testing.T) {
 	}
 }
 
+func TestReplaceSourcesKeepsASourceThatNoLongerHoldsTheLabel(t *testing.T) {
+	// Arrange: the old folder was renamed "other" after the takeover was planned.
+	s, runID := storeOpenRun(t)
+	live := storeSecretNode("live", "")
+	renamed := Source{Key: srcA.Key, Label: "other"}
+	if err := storeReplace(s, runID, renamed, []graph.Node{live}, nil); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	moved := Source{Key: "scan:/y/api", Label: srcA.Label}
+
+	// Act
+	_, err := s.ReplaceSources(runID, []SourceRows{{Source: moved, Replaces: srcA.Key, Nodes: []graph.Node{storeSecretNode("new", "")}}}, noCorrelations)
+
+	// Assert
+	if !errors.Is(err, ErrLabelTaken) {
+		t.Fatalf("err = %v, want ErrLabelTaken", err)
+	}
+	if _, ok := storeLoad(t, s).Node(live.ID); !ok {
+		t.Error("the live source's node was deleted")
+	}
+	if key, err := s.SourceKey("other"); err != nil || key != srcA.Key {
+		t.Errorf("SourceKey(other) = %q, %v; want %q", key, err, srcA.Key)
+	}
+}
+
 func TestStoreRejectsVersionOneDatabase(t *testing.T) {
 	// Arrange: a DB written by a build with schema version 1.
 	path := storeTempDB(t)
