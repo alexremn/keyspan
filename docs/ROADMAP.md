@@ -20,9 +20,6 @@ repositories.
 
 ## Next — close the cloud gap
 
-- **CODEOWNERS ownership**: link CODEOWNERS team and path owners to the
-  consumers they own and show them in blast-radius. The owners are parsed and
-  stored, but only Kubernetes namespace owners are shown today.
 - **GitHub environment secrets**: tell environment secrets apart from each other
   and from a repository secret of the same name.
 - **`forget <label>`**: remove one source and its rows, so the findings of

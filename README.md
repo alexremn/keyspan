@@ -79,9 +79,13 @@ tool) in parentheses, so the `[low 0.55]` above reads as "the workflow's
 `DATABASE_PASSWORD` has the same name as the Kubernetes Secret
 `database-password` in `prod`". Secrets are scoped by where
 they live (repository, namespace, secret store), so equal names in different
-places are linked at 0.55, never merged. Owners are **Kubernetes namespace**
-owners (e.g. `prod`) reachable via `owned_by` edges from consumer nodes.
-CODEOWNERS is parsed but not yet linked to consumers, so its teams are not shown.
+places are linked at 0.55, never merged.
+
+`owners:` lists the teams, users or e-mails that the scanned repository's
+CODEOWNERS gives the consumer's file, and the consumer's Kubernetes namespace.
+As on GitHub, the last matching rule wins and a rule without owners means no
+owner. CODEOWNERS is looked for in the scanned folder only, so scan the root of
+a repository. Findings from a report have no owners.
 
 To see every secret and pick one exactly, use `list`; its `id:` refs work
 anywhere a ref does:

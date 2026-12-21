@@ -28,7 +28,8 @@ You should see `DATABASE_PASSWORD` used by a GitHub Actions job and step at
 ExternalSecret at `low 0.55`. Each of those has a `linked by name-match` line:
 the workflow's `DATABASE_PASSWORD` and the finding's are linked to the
 Kubernetes Secret `database-password` by name only. The Kubernetes consumers
-show their namespace owner, `prod`. `./keyspan list` prints every secret with
+show their namespace, `prod`, and every workflow and manifest shows the team
+that owns it in `repo/.github/CODEOWNERS`. `./keyspan list` prints every secret with
 the `id:` ref that selects it exactly.
 
 ## Re-record the cast (optional)

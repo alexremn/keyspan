@@ -42,7 +42,7 @@ Pushing a `v*` tag publishes a release: GoReleaser, cosign, SBOMs, provenance an
 - **Each command replaces its sources.** Every row belongs to a source (`scan:<abs path>` or `ingest:<tool>:<abs path>`). `scan` and `ingest` replace all rows of their sources and recompute the correlations in one transaction, so the nodes of a removed file go away on the next scan of its folder, and a failed command writes nothing.
 - **Rule order matters.** `correlate.Rules` goes from highest confidence to lowest, because the first rule to emit an `EdgeID` wins. `fingerprint-match` and `name-match` link a group as a star (each member to the lowest ID), so a path between two members runs through the hub.
 - **`ConsumerHit.Chain` is the whole path:** the `correlates` edges from the start secret in order, then the structural edge last (`chain[-1]` in JSON).
-- **CODEOWNERS is parsed but not shown.** The GHA scanner stores path → owner edges, but nothing links them to consumers. Blast-radius shows only Kubernetes namespace owners.
+- **CODEOWNERS is a pass over the scanners' output, not a scanner.** `scan.CodeOwners` reads each consumer's files from its edges' locations and adds `owned_by` edges, so a scanner whose edges lack a `Location` gets no owners. The rule's pattern stays out of the evidence, as it can be a file path.
 
 Extension points: a new surface is a `Scanner` added to `scan.Scanners`; a new report format is an `Ingester` plus a case in `cmd/keyspan/ingest.go`; a new output format is a `Renderer` plus a case in `render.New`.
 
