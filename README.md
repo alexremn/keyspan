@@ -116,8 +116,9 @@ with the same base name their own names with `scan --name`. When a folder moves
 stored; without `--name`, a name another path holds is refused.
 
 A report ingested from a new path each time is a new source, so the findings of
-older reports stay, fixed ones included. Give it a fixed name, and each report
-replaces the last one of that tool; remove what is no longer needed with `forget`:
+older reports stay, fixed ones included. Give it a name, and each report replaces
+the last one with that tool and name, whatever its path. Remove what is no longer
+needed with `forget`, such as reports ingested before without a name:
 
 ```bash
 ./keyspan ingest gitleaks --name ci /tmp/build-42/report.json

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -16,9 +17,9 @@ func newForgetCmd() *cobra.Command {
 		Use:   "forget <label...>",
 		Short: "Remove scanned folders or ingested reports from the graph",
 		Long: `forget removes everything the named scans and reports stored, and recomputes the
-correlation edges. A folder's label is its base name or its scan --name; a
-report's is ingest:<tool>:<absolute path>. If a label is unknown, nothing is
-removed and the known labels are listed.`,
+correlation edges. A label is the --name given to scan or ingest; without one, a
+folder's is its base name and a report's is ingest:<tool>:<absolute path>. If a
+label is unknown, nothing is removed and the known labels are listed.`,
 		Args: wrapArgsUsage(cobra.MinimumNArgs(1)),
 		RunE: runForget,
 	}
@@ -49,6 +50,9 @@ func runForget(cmd *cobra.Command, labels []string) error {
 		return fmt.Errorf("begin run: %w", err)
 	}
 	corr, err := s.ForgetSources(runID, labels, correlateAll)
+	if errors.Is(err, store.ErrNoSource) { // another process removed it since the check
+		return fmt.Errorf("%w: %w", errNoMatch, err)
+	}
 	if err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}

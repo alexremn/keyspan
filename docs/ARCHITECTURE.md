@@ -177,16 +177,18 @@ Every node and edge belongs to a source:
 | Source key | Label | Written by |
 |------------|-------|------------|
 | `scan:<absolute path>` | the folder's base name, or `--name` | `scan` |
-| `ingest:<tool>:<absolute report path>` | the source key, or `--name` | `ingest` |
+| `ingest:<tool>:<absolute report path>` | the source key | `ingest` |
+| `ingest:<tool>:name:<name>` | `<name>` | `ingest --name` |
 
 Labels are unique: a second folder with a label already taken is refused
 (exit 2) and nothing is written, unless `--name` gives that label, which deletes
-the folder source that held it and its rows in the same transaction. `ingest
---name` does the same with a label held by a report of the same tool. A label is
-never taken over from the other kind of source, or from another tool's report.
+the folder source that held it and its rows in the same transaction. A label an
+`ingest:` source holds is never taken over, and `ingest --name` refuses (exit 2)
+a label that a folder or another tool's report holds.
 Without `--name`, a report written to a new path each time adds its findings to
 those of the older ones. `forget <label...>` deletes sources and their rows, all
-or none, and recomputes the `correlates` edges; an unknown label exits 3. The
+or none, recomputes the `correlates` edges and runs `VACUUM`, as `secure_delete`
+leaves copies of source keys and IDs in index pages; an unknown label exits 3. The
 `runs` table keeps the paths given to past commands, also after a `forget`. A `scan` or `ingest` replaces all of its
 sources' rows and recomputes the `correlates` edges, which live in their own
 table, in one transaction, so the nodes of a deleted file go away on the next

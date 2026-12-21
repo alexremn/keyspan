@@ -248,7 +248,10 @@ func (s *Store) ReplaceSources(runID int64, rows []SourceRows, correlate func(*g
 // ForgetSources deletes the sources with the given labels and all their rows,
 // then recomputes the correlates edges as ReplaceSources does, all in one
 // transaction. If a label belongs to no source it returns ErrNoSource and
-// deletes nothing. It returns the number of correlates edges written.
+// deletes nothing. It then rewrites the file, as secure_delete leaves copies of
+// source keys and IDs in the free space of index pages; if only that fails, the
+// sources are gone and the error says so. It returns the number of correlates
+// edges written.
 func (s *Store) ForgetSources(runID int64, labels []string, correlate func(*graph.Graph) []graph.Edge) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -269,7 +272,14 @@ func (s *Store) ForgetSources(runID int64, labels []string, correlate func(*grap
 			return 0, err
 		}
 	}
-	return recorrelateAndCommit(tx, runID, correlate)
+	n, err := recorrelateAndCommit(tx, runID, correlate)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := s.db.Exec("VACUUM"); err != nil {
+		return n, fmt.Errorf("sources removed, but the file may still hold their paths: vacuum: %w", err)
+	}
+	return n, nil
 }
 
 // recorrelateAndCommit replaces all correlates edges with correlate's result

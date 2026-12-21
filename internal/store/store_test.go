@@ -669,18 +669,8 @@ func TestReplacedRowsLeaveNoTraceInTheFile(t *testing.T) {
 	}
 
 	// Assert
-	files, err := filepath.Glob(path + "*")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("Glob = %v, %v", files, err)
-	}
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n := bytes.Count(data, []byte(marker)); n != 0 {
-			t.Errorf("%s still holds %d copies of a deleted name", filepath.Base(f), n)
-		}
+	if n := storeFileCount(t, path, marker); n != 0 {
+		t.Errorf("the file still holds %d copies of a deleted name", n)
 	}
 }
 
@@ -739,4 +729,69 @@ func TestForgetSourcesUnknownLabelChangesNothing(t *testing.T) {
 	if n, e := storeSnapshot(t, s); !reflect.DeepEqual(n, nodes) || !reflect.DeepEqual(e, edges) {
 		t.Errorf("the graph changed: %v %v", n, e)
 	}
+}
+
+// secure_delete does not clear the space SQLite frees when it splits an index
+// page, so the path of a forgotten folder could stay in the file.
+func TestForgetSourcesLeavesNoTraceInTheFile(t *testing.T) {
+	// Arrange: sizes that leave copies of the path in the index pages.
+	const marker = "/home/ZZMARK"
+	path := storeTempDB(t)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	runID, err := s.BeginRun("scan", []string{"."})
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	var labels []string
+	for i := range 9 {
+		src := Source{Key: fmt.Sprintf("scan:/x/other-folder/%d", i), Label: fmt.Sprint(i)}
+		if i%5 == 1 {
+			src.Key = fmt.Sprintf("scan:%s/%d", marker, i)
+			labels = append(labels, src.Label)
+		}
+		var nodes []graph.Node
+		var edges []graph.Edge
+		for j := range 60 + i*3 {
+			secret, consumer := storeSecretNode(fmt.Sprintf("s-%d-%d", i, j), ""), storeConsumerNode(fmt.Sprintf("c-%d-%d", i, j))
+			nodes = append(nodes, secret, consumer)
+			edges = append(edges, storeRefEdge(consumer, secret))
+		}
+		if err := storeReplace(s, runID, src, nodes, edges); err != nil {
+			t.Fatalf("write %s: %v", src.Key, err)
+		}
+	}
+
+	// Act
+	if _, err := s.ForgetSources(runID, labels, noCorrelations); err != nil {
+		t.Fatalf("ForgetSources: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Assert
+	if n := storeFileCount(t, path, marker); n != 0 {
+		t.Errorf("the file still holds %d copies of a forgotten path", n)
+	}
+}
+
+// storeFileCount counts text in the DB file at path and its -wal and -shm files.
+func storeFileCount(t *testing.T, path, text string) (n int) {
+	t.Helper()
+	files, err := filepath.Glob(path + "*")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("Glob = %v, %v", files, err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += bytes.Count(data, []byte(text))
+	}
+	return n
 }
