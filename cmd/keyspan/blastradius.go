@@ -52,9 +52,9 @@ func newBlastRadiusCmd() *cobra.Command {
 		Args:  wrapArgsUsage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref := args[0]
-			st, err := store.Open(flagDB)
+			st, err := openExisting()
 			if err != nil {
-				return fmt.Errorf("open store: %w", err)
+				return err
 			}
 			defer st.Close()
 

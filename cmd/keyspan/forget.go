@@ -28,9 +28,9 @@ label is unknown, nothing is removed and the known labels are listed.`,
 // runForget checks every label before it begins a run, so a refused forget
 // leaves the DB unchanged.
 func runForget(cmd *cobra.Command, labels []string) error {
-	s, err := store.Open(flagDB)
+	s, err := openExisting()
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return err
 	}
 	defer s.Close()
 	known, err := s.Labels()

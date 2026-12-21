@@ -9,6 +9,9 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+
+	"github.com/alexremn/keyspan/internal/render"
+	"github.com/alexremn/keyspan/internal/store"
 )
 
 // Exit codes (see design spec §9).
@@ -68,6 +71,8 @@ func newRootCmd() *cobra.Command {
 	pf.BoolVar(&flagAggressiveNames, "aggressive-names", flagAggressiveNames, "strip enumerated name prefixes/suffixes in name-match")
 	pf.BoolVar(&flagFingerprintInline, "fingerprint-inline", flagFingerprintInline, "hash inline k8s Secret values for correlation")
 
+	root.PersistentPreRunE = func(*cobra.Command, []string) error { return checkFlags() }
+
 	root.AddCommand(newVersionCmd())
 	root.AddCommand(newIngestCmd())
 	root.AddCommand(newBlastRadiusCmd())
@@ -78,6 +83,30 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newListCmd())
 
 	return root
+}
+
+// checkFlags refuses global flag values that no command can use.
+func checkFlags() error {
+	if _, err := render.New(flagFormat); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if !(flagMinConfidence >= 0 && flagMinConfidence <= 1) { // also refuses NaN
+		return fmt.Errorf("%w: --min-confidence must be from 0 to 1, got %v", errUsage, flagMinConfidence)
+	}
+	return nil
+}
+
+// openExisting opens the DB for a command that needs what is already in it, so a
+// mistyped --db is an error, not a new empty DB.
+func openExisting() (*store.Store, error) {
+	if _, err := os.Stat(flagDB); err != nil {
+		return nil, fmt.Errorf("open store: %w (scan and ingest create it; --db sets its path)", err)
+	}
+	st, err := store.Open(flagDB)
+	if err != nil {
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+	return st, nil
 }
 
 // executeRoot runs cmd.Execute() and normalises cobra's "unknown command" errors

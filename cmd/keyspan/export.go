@@ -9,7 +9,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/alexremn/keyspan/internal/render"
-	"github.com/alexremn/keyspan/internal/store"
 )
 
 var flagExportRef string
@@ -21,6 +20,7 @@ func newExportCmd() *cobra.Command {
 		Long: "Resolve <ref> against the current graph and render its blast-radius " +
 			"in the chosen --format to --out (or stdout). Locations are redacted " +
 			"unless --include-locations is set.",
+		Args: wrapArgsUsage(cobra.NoArgs),
 		RunE: runExport,
 	}
 	cmd.Flags().StringVar(&flagExportRef, "ref", "",
@@ -33,7 +33,7 @@ func runExport(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("%w: --ref is required (name:<n> | fp:<hash> | finding:<id> | id:<id>)", errUsage)
 	}
 
-	st, err := store.Open(flagDB)
+	st, err := openExisting()
 	if err != nil {
 		return err
 	}
