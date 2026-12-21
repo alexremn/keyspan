@@ -22,6 +22,9 @@ var (
 
 	// secretsWordRe matches the secrets context itself, not a property or a longer name.
 	secretsWordRe = regexp.MustCompile(`(?i)(?:^|[^\w.-])secrets(?:$|[^\w-])`)
+
+	// perJobRe matches the contexts whose value differs between the jobs of one run.
+	perJobRe = regexp.MustCompile(`(?i)\b(?:matrix|strategy|github\.job)\b`)
 )
 
 // secretRefs returns the distinct secret names, as written and sorted, that the
