@@ -78,7 +78,7 @@ var htmlTemplate = template.Must(template.New("keyspan").Parse(`<!DOCTYPE html>
     container: document.getElementById('cy'),
     elements: deduped,
     style: [
-      { selector: 'node', style: { 'label': 'data(label)', 'background-color': '#7f8c8d', 'color':'#fff', 'text-valign':'center', 'font-size':'10px' } },
+      { selector: 'node', style: { 'label': 'data(label)', 'background-color': '#7f8c8d', 'color':'#2c3e50', 'text-valign':'bottom', 'font-size':'10px' } },
       { selector: 'node[ntype = "secret"]',   style: { 'background-color': '#e74c3c' } },
       { selector: 'node[ntype = "consumer"]', style: { 'background-color': '#3498db' } },
       { selector: 'node[ntype = "owner"]',    style: { 'background-color': '#2ecc71' } },
