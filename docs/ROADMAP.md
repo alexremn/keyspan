@@ -23,10 +23,13 @@ repositories.
 - `blast-radius` shows the CODEOWNERS owners of every workflow and manifest that
   uses a secret.
 
+## v1.3 — GitHub environments
+
+- Secrets read in different GitHub environments are told apart from each other
+  and from a repository secret of the same name.
+
 ## Next — close the cloud gap
 
-- **GitHub environment secrets**: tell environment secrets apart from each other
-  and from a repository secret of the same name.
 - **`forget <label>`**: remove one source and its rows, so the findings of
   reports ingested from a new path each time stop adding up.
 - **Other redaction placeholders**: treat placeholders other than `REDACTED`

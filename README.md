@@ -81,6 +81,12 @@ tool) in parentheses, so the `[low 0.55]` above reads as "the workflow's
 they live (repository, namespace, secret store), so equal names in different
 places are linked at 0.55, never merged.
 
+A secret read by a job with a GitHub `environment` belongs to that environment:
+rotating `DB_PASSWORD` in `staging` shows the `production` jobs that read the
+same name only as `[low 0.55]`, as a workflow does not show which of them share a
+value. When a name is used in several places, `blast-radius DB_PASSWORD` exits
+with code 2 and lists them; pick one with its `id:`.
+
 `owners:` lists the teams, users or e-mails that the scanned repository's
 CODEOWNERS gives the consumer's file, and the consumer's Kubernetes namespace.
 As on GitHub, the last matching rule wins and a rule without owners means no

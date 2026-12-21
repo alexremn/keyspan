@@ -53,6 +53,7 @@ recomputes correlation over the current graph.
   | Node | Canonical key |
   |------|---------------|
   | GitHub secret | `gha:<repo>/<name>` |
+  | GitHub secret read in an environment | `gha:<repo>/<environment>/<name>` |
   | GitHub consumer | `gha:<repo>/<path>[#<job>[.<step>]]` |
   | Kubernetes Secret | `k8s:<repo>/<namespace>/<name>` |
   | Kubernetes workload | `k8s:<repo>/<namespace>/<kind>/<name>#<container>` |
@@ -69,7 +70,7 @@ recomputes correlation over the current graph.
   hidden file and line. Finding IDs, like fingerprints, differ per database;
   rescans of one database give the same ids.
 
-  In `<repo>`, `<namespace>`, `<kind>`, `<name>`, `<container>`, `<store>` and
+  In `<repo>`, `<environment>`, `<namespace>`, `<kind>`, `<name>`, `<container>`, `<store>` and
   `<store kind>`, `%`, `/` and `#` are written `%25`, `%2F` and `%23`, so a
   label such as `owner/repo` or an odd name in a manifest cannot make two keys
   equal; plain names are written as they are. A path that ends a key (`<path>`,
@@ -82,9 +83,18 @@ recomputes correlation over the current graph.
   identity is the connected component of Secret nodes joined by `correlates`
   edges at/above the active confidence threshold. Merging would destroy the
   uncertainty of a confidence-scored guess and can't be undone.
-- **Known limit:** GitHub environment secrets are not yet told apart from each
-  other or from a repository secret of the same name: they share
-  `gha:<repo>/<name>` and are one node.
+- **GitHub environments:** a secret read by a job with an `environment` is a node
+  of its own, with the environment in its `environment` attribute. `<environment>`
+  is the name, lowercased and trimmed, as GitHub ignores its case. For a name set
+  by an expression it is `<path>#<expression>`, plus `#<job>` when the expression
+  reads `matrix`, `strategy` or `github.job`: elsewhere an expression has one
+  value per run in one file, and two files are never assumed to agree. A secret
+  in a workflow-level `env` is read once in each environment of the workflow's
+  jobs, as the runner evaluates it in every job; jobs that call a reusable
+  workflow have no `env` and do not count.
+- **Known limit:** a workflow does not show whether an environment defines a
+  secret, so keyspan does not say which value a job gets: equal names in the
+  environments and in the repository are linked by `name-match` at 0.55.
 - **Fingerprints:** `HMAC-SHA-256(db_salt, value)`, hex, 128-bit. The raw value
   is discarded immediately. Never persisted, never logged. (See SECURITY.md for
   the honest residual-risk statement.)
