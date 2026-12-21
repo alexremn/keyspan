@@ -188,7 +188,8 @@ func (s *Store) SourceKey(label string) (string, error) {
 
 // SourceRows is the full set of nodes and edges one source holds. When Replaces
 // names another source's key, that source and all its rows are deleted first,
-// so Source can take its label over.
+// so Source can take its label over; if Replaces no longer holds that label,
+// the write fails with ErrLabelTaken.
 type SourceRows struct {
 	Source   Source
 	Replaces string
@@ -231,7 +232,7 @@ func (s *Store) ReplaceSources(runID int64, rows []SourceRows, correlate func(*g
 
 func replaceSource(tx *sql.Tx, runID int64, r SourceRows) error {
 	if r.Replaces != "" && r.Replaces != r.Source.Key {
-		if err := deleteSource(tx, r.Replaces); err != nil {
+		if err := takeOver(tx, r.Replaces, r.Source.Label); err != nil {
 			return err
 		}
 	}
@@ -255,6 +256,20 @@ func clearSource(tx *sql.Tx, key string) error {
 		}
 	}
 	return nil
+}
+
+// takeOver deletes the source key so its label can move, but only if key still
+// holds label: another command may have renamed it since it was checked.
+func takeOver(tx *sql.Tx, key, label string) error {
+	var held string
+	err := tx.QueryRow("SELECT label FROM sources WHERE key = ?", key).Scan(&held)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read source %q: %w", key, err)
+	}
+	if held != label {
+		return fmt.Errorf("%w: %q no longer holds %q", ErrLabelTaken, key, label)
+	}
+	return deleteSource(tx, key)
 }
 
 // deleteSource deletes the source key, its nodes and its edges.
