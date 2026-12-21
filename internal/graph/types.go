@@ -66,6 +66,20 @@ const (
 	RuleNameMatch        = "name-match"
 )
 
+// FromFinding reports whether n is a secret named from a finding report
+// (name_source set). Its ID derives from the per-DB salt, so it differs per DB.
+func FromFinding(n Node) bool { return n.Attrs["name_source"] != "" }
+
+// RanksBefore orders two nodes wherever a tie would fall to the lower ID: a
+// scanned secret before a finding's, then the lower ID, so a choice between
+// scanned secrets never depends on a finding's salted ID.
+func RanksBefore(a, b Node) bool {
+	if fa, fb := FromFinding(a), FromFinding(b); fa != fb {
+		return fb
+	}
+	return a.ID < b.ID
+}
+
 // Location is a file/line reference for a piece of evidence.
 type Location struct {
 	File    string `json:"file"`
