@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-21
+
 ### Breaking
 
 - The database schema is now version 2. keyspan refuses to open a database
@@ -243,7 +245,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.0.7...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/alexremn/keyspan/compare/v1.0.7...v1.1.0
 [1.0.7]: https://github.com/alexremn/keyspan/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/alexremn/keyspan/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/alexremn/keyspan/compare/v1.0.4...v1.0.5
