@@ -15,8 +15,8 @@ database does not need to be recreated.
 - `blast-radius` and `export` show the CODEOWNERS owners of each workflow and
   manifest that uses a secret, in every format. Matching follows GitHub: the
   last matching rule wins, and a rule without owners means no owner. Lines that
-  cannot be parsed are skipped with one warning, and a file over GitHub's 3 MB
-  limit is ignored with a warning.
+  cannot be used are skipped with one warning, and a file over GitHub's 3 MB
+  limit or 20,000 rules is ignored with a warning.
 - The GitHub Action's comment has an `Owners` column when `reveal-names` is on.
   Public repositories never show it.
 

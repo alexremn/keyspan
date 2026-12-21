@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alexremn/keyspan/internal/graph"
 )
@@ -136,6 +138,83 @@ func TestCodeOwnersSkipsOnlyTheLinesItCannotParse(t *testing.T) {
 	want := ".github/CODEOWNERS: 2 line(s) not understood, first at line 2; their rules are skipped"
 	if strings.Join(warnings, "|") != want {
 		t.Errorf("warnings = %v, want [%s]", warnings, want)
+	}
+}
+
+func TestCodeOwnersSkipsRulesItCannotUse(t *testing.T) {
+	// 39 characters is GitHub's limit for a user name; a longer one can be a token.
+	longest := "@" + strings.Repeat("a", 39)
+	tests := []struct {
+		name, rule string
+		want       string // owner of x when the rule is skipped, or the rule's own
+		skipped    bool
+	}{
+		{"a bare slash crashes the library's matcher", "/ @x", "@global", true},
+		{"a bare slash without owners", "/", "@global", true},
+		{"over 100 owners", "* " + strings.Repeat("@x ", 101), "@global", true},
+		{"100 owners", "* " + strings.Repeat("@x ", 100), "@x", false},
+		{"a user name longer than GitHub allows", "* " + longest + "a", "@global", true},
+		{"the longest user name GitHub allows", "* " + longest, longest, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Act
+			nodes, edges, warnings := codeOwnersIn(t, "* @global\n"+tt.rule+"\n", usesSecretIn("x", "x"))
+
+			// Assert
+			if got := ownerNames(nodes, edges)["x"]; !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("owners = %v, want [%s]", got, tt.want)
+			}
+			want := ""
+			if tt.skipped {
+				want = ".github/CODEOWNERS: 1 line(s) not understood, first at line 2; their rules are skipped"
+			}
+			if got := strings.Join(warnings, "|"); got != want {
+				t.Errorf("warnings = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestCodeOwnersReadsAFileWithAByteOrderMark(t *testing.T) {
+	// Act
+	nodes, edges, warnings := codeOwnersIn(t, "\ufeff* @global\n", usesSecretIn("x", "x"))
+
+	// Assert
+	if got := ownerNames(nodes, edges)["x"]; !slices.Equal(got, []string{"@global"}) || len(warnings) != 0 {
+		t.Errorf("owners = %v, warnings = %v, want [@global] and none", got, warnings)
+	}
+}
+
+func TestCodeOwnersIgnoresAFileWithTooManyRules(t *testing.T) {
+	for rules, want := range map[int]string{20000: "", 20001: ".github/CODEOWNERS: over 20000 rules"} {
+		// Act
+		_, edges, warnings := codeOwnersIn(t, strings.Repeat("* @a\n", rules), usesSecretIn("x", "x"))
+
+		// Assert
+		if got := strings.Join(warnings, "|"); got != want || (len(edges) == 0) != (want != "") {
+			t.Errorf("%d rules: %d edges, warnings %q, want warnings %q", rules, len(edges), got, want)
+		}
+	}
+}
+
+// Every step of a workflow is a consumer in one file, so a match per consumer
+// would make a large CODEOWNERS take minutes.
+func TestCodeOwnersMatchesEachFileOnce(t *testing.T) {
+	// Arrange: rules that are slow to match, none of which matches.
+	uses := make([]graph.Edge, 20000)
+	for i := range uses {
+		uses[i] = usesSecretIn(strconv.Itoa(i), "zzzzzzzzzzzzzzzz.yml")
+	}
+	content := strings.Repeat("*z*z*z*zq @a\n", 5000)
+
+	// Act
+	start := time.Now()
+	codeOwnersIn(t, content, uses...)
+
+	// Assert
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %s for one file, want well under 10s", took)
 	}
 }
 

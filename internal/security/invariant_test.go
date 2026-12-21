@@ -34,6 +34,10 @@ const (
 	pair2Secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 )
 
+// ownerToken is a made-up token that testdata/.github/CODEOWNERS has as a user
+// name; it is longer than any GitHub user name.
+const ownerToken = "fake-token-longer-than-any-github-user-name"
+
 // pairFile and pairLine locate the credential-pair finding in gitleaks.json.
 const (
 	pairFile = "config/creds.txt"
@@ -156,7 +160,7 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 		}
 	}
 
-	for _, raw := range []string{knownSecret, pairKeyID, pairSecret, pair2KeyID, pair2Secret} {
+	for _, raw := range []string{knownSecret, pairKeyID, pairSecret, pair2KeyID, pair2Secret, ownerToken} {
 		assertAbsent(t, []byte(raw), dbPath, renderOutputs, logBuf.Bytes())
 	}
 	if !bytes.Contains(renderOutputs["name:aws-creds json"], []byte("@o/sre")) {

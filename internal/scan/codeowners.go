@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/hmarr/codeowners"
@@ -26,8 +27,16 @@ var codeownersLocations = []string{
 	"docs/CODEOWNERS",
 }
 
-// maxCodeownersSize is GitHub's limit: it ignores a larger CODEOWNERS.
-const maxCodeownersSize = 3 << 20
+// Limits on an untrusted CODEOWNERS. The size and the user name length are
+// GitHub's own: it ignores a larger file, and a longer name can only be a
+// mistake, such as a pasted token. The other two are far above real files and
+// bound the memory and time a small hostile one can take.
+const (
+	maxCodeownersSize  = 3 << 20
+	maxCodeownersRules = 20000
+	maxRuleOwners      = 100
+	maxUserNameLen     = 39
+)
 
 // CodeOwners links each consumer in edges to the owners CODEOWNERS gives the
 // files it was found in: the locations of its edges, relative to root. As on
@@ -46,10 +55,15 @@ func CodeOwners(root string, opts ScanOptions, edges []graph.Edge) ([]graph.Node
 	var nodes []graph.Node
 	var owned []graph.Edge
 	seen := map[string]bool{}
+	ruleOf := map[string]*codeowners.Rule{} // by file: many consumers share one
 	for _, e := range edges {
 		for _, loc := range e.Provenance.Locations {
-			rule, err := rules.Match(loc.File)
-			if err != nil || rule == nil {
+			rule, known := ruleOf[loc.File]
+			if !known {
+				rule, _ = rules.Match(loc.File) // v1.2.1 never returns an error
+				ruleOf[loc.File] = rule
+			}
+			if rule == nil {
 				continue
 			}
 			for _, owner := range rule.Owners {
@@ -94,10 +108,10 @@ func readCodeowners(r *os.Root, opts ScanOptions) (string, codeowners.Ruleset) {
 func parseCodeowners(content []byte, relpath string, opts ScanOptions) codeowners.Ruleset {
 	var rules codeowners.Ruleset
 	var skipped, firstSkipped int
-	lines := bufio.NewScanner(bytes.NewReader(content))
+	lines := bufio.NewScanner(bytes.NewReader(bytes.TrimPrefix(content, []byte("\ufeff"))))
 	for n := 1; lines.Scan(); n++ {
 		parsed, err := codeowners.ParseFile(strings.NewReader(lines.Text()))
-		if err != nil {
+		if err != nil || slices.ContainsFunc(parsed, unusableRule) {
 			if skipped++; skipped == 1 {
 				firstSkipped = n
 			}
@@ -106,6 +120,10 @@ func parseCodeowners(content []byte, relpath string, opts ScanOptions) codeowner
 		for _, rule := range parsed {
 			rule.LineNumber = n
 			rules = append(rules, rule)
+		}
+		if len(rules) > maxCodeownersRules {
+			opts.warn(relpath, fmt.Sprintf("over %d rules", maxCodeownersRules))
+			return nil
 		}
 	}
 	if lines.Err() != nil {
@@ -116,6 +134,15 @@ func parseCodeowners(content []byte, relpath string, opts ScanOptions) codeowner
 		opts.warn(relpath, fmt.Sprintf("%d line(s) not understood, first at line %d; their rules are skipped", skipped, firstSkipped))
 	}
 	return rules
+}
+
+// unusableRule reports whether a rule that parsed must still be skipped: the
+// library's Match panics on the pattern "/", and the limits above.
+func unusableRule(rule codeowners.Rule) bool {
+	return rule.RawPattern() == "/" || len(rule.Owners) > maxRuleOwners ||
+		slices.ContainsFunc(rule.Owners, func(o codeowners.Owner) bool {
+			return o.Type == codeowners.UsernameOwner && len(o.Value) > maxUserNameLen
+		})
 }
 
 // ownerNode is the Owner node of a CODEOWNERS owner: @user, @org/team or an e-mail.
