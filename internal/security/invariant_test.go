@@ -203,3 +203,107 @@ func assertAbsent(t *testing.T, needle []byte, dbPath string, renderOutputs map[
 		t.Errorf("raw secret leaked into log output: %s", logs)
 	}
 }
+
+// The raw values in testdata/trufflehog.jsonl: one result carries its value in
+// Raw, the other only in RawV2.
+const (
+	truffleRaw   = "keyspan-invariant-trufflehog-raw-one"
+	truffleRawV2 = "keyspan-invariant-trufflehog-rawv2-two"
+)
+
+func TestSecurityInvariantTrufflehogValuesAbsent(t *testing.T) {
+	// Arrange
+	logs := captureLogs(t)
+	dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	report, err := filepath.Abs(filepath.Join("testdata", "trufflehog.jsonl"))
+	if err != nil {
+		t.Fatalf("abs: %v", err)
+	}
+
+	// Act
+	nodes, edges, err := scan.NewTrufflehogIngester(st.Salt()).Ingest(context.Background(), report)
+	if err != nil {
+		t.Fatalf("trufflehog ingest: %v", err)
+	}
+	runID, err := st.BeginRun("ingest trufflehog", []string{report})
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	key := "ingest:trufflehog:" + report
+	rows := []store.SourceRows{{Source: store.Source{Key: key, Label: key}, Nodes: nodes, Edges: edges}}
+	if _, err := st.ReplaceSources(runID, rows, func(g *graph.Graph) []graph.Edge {
+		return correlate.Correlate(g, correlate.Options{})
+	}); err != nil {
+		t.Fatalf("ReplaceSources: %v", err)
+	}
+	g, err := st.LoadGraph()
+	if err != nil {
+		t.Fatalf("LoadGraph: %v", err)
+	}
+	outputs := renderEverySecret(t, g)
+
+	// Assert: both values were read (fingerprinted), and none was kept.
+	if n := fingerprintedSecrets(g); n != 2 {
+		t.Fatalf("fingerprinted secrets = %d, want 2 (Raw and RawV2)", n)
+	}
+	for _, raw := range []string{truffleRaw, truffleRawV2} {
+		assertAbsent(t, []byte(raw), dbPath, outputs, logs.Bytes())
+	}
+}
+
+// captureLogs sends the standard logger to a buffer until the test ends.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	origOut, origFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(origOut)
+		log.SetFlags(origFlags)
+	})
+	return &buf
+}
+
+// renderEverySecret renders the blast radius of every secret in g in every
+// format, with locations on, plus each HTML report's decoded payload.
+func renderEverySecret(t *testing.T, g *graph.Graph) map[string][]byte {
+	t.Helper()
+	outputs := map[string][]byte{}
+	for _, n := range g.Nodes() {
+		if n.Type != graph.NodeSecret {
+			continue
+		}
+		result := g.BlastRadius(n.ID, 0.0)
+		for _, format := range []string{"human", "json", "dot", "html"} {
+			r, err := render.New(format)
+			if err != nil {
+				t.Fatalf("render.New(%q): %v", format, err)
+			}
+			var buf bytes.Buffer
+			if err := r.Render(&buf, result, render.Options{IncludeLocations: true}); err != nil {
+				t.Fatalf("render %s: %v", format, err)
+			}
+			outputs[n.ID+" "+format] = buf.Bytes()
+			if format == "html" {
+				outputs[n.ID+" html payload"] = decodeHTMLPayload(t, buf.Bytes())
+			}
+		}
+	}
+	return outputs
+}
+
+func fingerprintedSecrets(g *graph.Graph) int {
+	n := 0
+	for _, node := range g.Nodes() {
+		if node.Type == graph.NodeSecret && node.Fingerprint != "" {
+			n++
+		}
+	}
+	return n
+}
