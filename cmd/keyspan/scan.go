@@ -32,6 +32,8 @@ Scanners run on each path:
   - GitHub Actions: discovers secrets.* references and env: indirections in .github/workflows/*.yml
   - Kubernetes/ESO: discovers injects/mounts/pulls edges and ExternalSecret pivots in k8s manifests
 
+What they find is linked to its owners in <path>'s CODEOWNERS, so scan the root of a repository.
+
 After scanning, correlation edges are computed and persisted so blast-radius queries are ready immediately.`,
 		Args: wrapArgsUsage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -170,11 +172,11 @@ func labelTakenError(label, prev, path string) error {
 		errUsage, label, prev, path)
 }
 
-// scanRoot runs every scanner over one root and returns what they emit and the
-// number of distinct warnings. A workflow file is visited by both the GHA and
-// the k8s scanner, so each (file, reason) pair is reported once. The file name
-// is quoted, so a newline or CR in it cannot start a new line in a CI log, such
-// as a GitHub workflow command.
+// scanRoot runs every scanner over one root, links what they emit to its
+// CODEOWNERS owners, and returns it all with the number of distinct warnings. A
+// workflow file is visited by both the GHA and the k8s scanner, so each (file,
+// reason) pair is reported once. The file name is quoted, so a newline or CR in
+// it cannot start a new line in a CI log, such as a GitHub workflow command.
 func scanRoot(cmd *cobra.Command, root string, opts scan.ScanOptions) ([]graph.Node, []graph.Edge, int, error) {
 	var warnings int
 	reported := map[[2]string]bool{}
@@ -197,5 +199,6 @@ func scanRoot(cmd *cobra.Command, root string, opts scan.ScanOptions) ([]graph.N
 		nodes = append(nodes, ns...)
 		edges = append(edges, es...)
 	}
-	return nodes, edges, warnings, nil
+	owners, owned := scan.CodeOwners(root, opts, edges)
+	return append(nodes, owners...), append(edges, owned...), warnings, nil
 }

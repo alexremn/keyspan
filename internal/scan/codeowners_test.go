@@ -5,54 +5,50 @@ package scan
 
 import (
 	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/alexremn/keyspan/internal/graph"
 )
 
-// openRoot opens dir as an os.Root that is closed when the test ends.
-func openRoot(t *testing.T, dir string) *os.Root {
+// usesSecretIn is a structural edge from consumer, found in file.
+func usesSecretIn(consumer, file string) graph.Edge {
+	return graph.Edge{
+		ID:         graph.EdgeID(consumer, "secret-"+file, graph.EdgeReferences),
+		Src:        consumer,
+		Dst:        "secret-" + file,
+		Type:       graph.EdgeReferences,
+		Provenance: graph.Provenance{Locations: []graph.Location{{File: file}}},
+	}
+}
+
+// codeOwnersIn runs CodeOwners on a new root whose .github/CODEOWNERS is content.
+func codeOwnersIn(t *testing.T, content string, uses ...graph.Edge) (nodes []graph.Node, edges []graph.Edge, warnings []string) {
 	t.Helper()
-	r, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { r.Close() })
-	return r
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{".github/CODEOWNERS": content})
+	opts := ScanOptions{Warn: func(file, reason string) { warnings = append(warnings, file+": "+reason) }}
+	nodes, edges = CodeOwners(root, opts, uses)
+	return nodes, edges, warnings
 }
 
-func codeownersNodeByID(nodes []graph.Node, id string) (graph.Node, bool) {
+// ownerNames maps each consumer to the sorted names of the owners it links to.
+func ownerNames(nodes []graph.Node, edges []graph.Edge) map[string][]string {
+	names := map[string]string{}
 	for _, n := range nodes {
-		if n.ID == id {
-			return n, true
-		}
+		names[n.ID] = n.Name
 	}
-	return graph.Node{}, false
-}
-
-func TestCodeownersParseEntries(t *testing.T) {
-	// Arrange
-	content := []byte("# comment\n*  @org/platform\n.github/workflows/  @org/ci-team ci-bot@example.com\n")
-
-	// Act
-	entries, err := parseCodeowners(content)
-	if err != nil {
-		t.Fatalf("parseCodeowners() error = %v", err)
+	owners := map[string][]string{}
+	for _, e := range edges {
+		owners[e.Src] = append(owners[e.Src], names[e.Dst])
 	}
-
-	// Assert
-	if len(entries) != 2 {
-		t.Fatalf("len(entries) = %d, want 2", len(entries))
+	for _, o := range owners {
+		slices.Sort(o)
 	}
-	if entries[0].pattern != "*" || len(entries[0].owners) != 1 || entries[0].owners[0] != "@org/platform" {
-		t.Fatalf("entry[0] = %+v, unexpected", entries[0])
-	}
-	if entries[1].pattern != ".github/workflows/" {
-		t.Fatalf("entry[1].pattern = %q, want %q", entries[1].pattern, ".github/workflows/")
-	}
-	if len(entries[1].owners) != 2 {
-		t.Fatalf("entry[1].owners = %v, want 2 owners", entries[1].owners)
-	}
+	return owners
 }
 
 func TestCodeownersOwnerKind(t *testing.T) {
@@ -74,50 +70,130 @@ func TestCodeownersOwnerKind(t *testing.T) {
 	}
 }
 
-func TestCodeownersScanProducesOwnerNodesAndEdges(t *testing.T) {
-	// Arrange
-	root := "testdata/gha/repo"
+func TestCodeOwnersFollowsGitHubMatching(t *testing.T) {
+	// Arrange: the rules of GitHub's documented example, one file per case.
+	const content = `# default owners
+* @global
+*.js @js #comment
+/build/logs/ @logs
+docs/* docs@example.com
+apps/ @o/apps
+/scripts/ @a @b
+/apps/github
+`
+	want := map[string][]string{
+		"x.txt":          {"@global"},
+		"a/b.js":         {"@js"},
+		"build/logs/a/b": {"@logs"},
+		"docs/a.md":      {"docs@example.com"},
+		"docs/b/c.md":    {"@global"},
+		"z/apps/f":       {"@o/apps"},
+		"scripts/r.sh":   {"@a", "@b"},
+		"apps/githubx":   {"@o/apps"},
+	}
+	unowned := "apps/github/w.yml" // a rule without owners clears ownership
+	uses := []graph.Edge{usesSecretIn(unowned, unowned)}
+	for file := range want {
+		uses = append(uses, usesSecretIn(file, file))
+	}
 
 	// Act
-	nodes, edges := scanCodeowners(openRoot(t, root), ScanOptions{})
+	nodes, edges, warnings := codeOwnersIn(t, content, uses...)
 
-	// Assert: an Owner node for @org/ci-team exists with the team-keyed id.
-	ownerID := graph.NodeID(graph.NodeOwner, "team:@org/ci-team")
-	ownerNode, ok := codeownersNodeByID(nodes, ownerID)
-	if !ok {
-		t.Fatalf("owner node for @org/ci-team (id %q) not found", ownerID)
+	// Assert
+	if got := ownerNames(nodes, edges); !reflect.DeepEqual(got, want) {
+		t.Errorf("owners = %v, want %v", got, want)
 	}
-	if ownerNode.Type != graph.NodeOwner {
-		t.Fatalf("owner.Type = %q, want %q", ownerNode.Type, graph.NodeOwner)
-	}
-
-	// owned_by edge: the workflows-pattern resource -> the ci-team owner, directed conf 1.0.
-	var found bool
-	for _, e := range edges {
-		if e.Dst == ownerID && e.Type == graph.EdgeOwnedBy {
-			found = true
-			if e.Direction != graph.Directed {
-				t.Fatalf("owned_by.Direction = %q, want %q", e.Direction, graph.Directed)
-			}
-			if e.Confidence != 1.0 {
-				t.Fatalf("owned_by.Confidence = %v, want 1.0", e.Confidence)
-			}
-			if e.Provenance.RuleID != "codeowners" {
-				t.Fatalf("owned_by.Provenance.RuleID = %q, want %q", e.Provenance.RuleID, "codeowners")
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("no owned_by edge pointing at @org/ci-team")
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
 	}
 }
 
-func TestCodeownersScanMissingFileIsNoOp(t *testing.T) {
-	// Arrange: a dir without any CODEOWNERS file.
-	root := t.TempDir()
+func TestCodeOwnersUnionsTheFilesOfOneConsumer(t *testing.T) {
+	// Arrange: one workload defined in two folders.
+	uses := []graph.Edge{usesSecretIn("api", "a/x.yaml"), usesSecretIn("api", "b/x.yaml"), usesSecretIn("api", "b/y.yaml")}
 
 	// Act
-	nodes, edges := scanCodeowners(openRoot(t, root), ScanOptions{})
+	nodes, edges, _ := codeOwnersIn(t, "/a/ @a\n/b/ @b\n", uses...)
+
+	// Assert
+	if got, want := ownerNames(nodes, edges), map[string][]string{"api": {"@a", "@b"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("owners = %v, want %v", got, want)
+	}
+}
+
+func TestCodeOwnersSkipsOnlyTheLinesItCannotParse(t *testing.T) {
+	// Arrange
+	content := "* @global\n!/x @evil\n/y @bad-owner extra\n/k8s/ @sre\n"
+
+	// Act
+	nodes, edges, warnings := codeOwnersIn(t, content, usesSecretIn("x", "x"), usesSecretIn("d", "k8s/d.yaml"))
+
+	// Assert
+	if got, want := ownerNames(nodes, edges), map[string][]string{"x": {"@global"}, "d": {"@sre"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("owners = %v, want %v", got, want)
+	}
+	want := ".github/CODEOWNERS: 2 line(s) not understood, first at line 2; their rules are skipped"
+	if strings.Join(warnings, "|") != want {
+		t.Errorf("warnings = %v, want [%s]", warnings, want)
+	}
+}
+
+func TestCodeOwnersIgnoresAFileOver3MB(t *testing.T) {
+	// Arrange
+	content := "* @global\n" + strings.Repeat("# padding\n", 3<<20/10)
+
+	// Act
+	nodes, edges, warnings := codeOwnersIn(t, content, usesSecretIn("x", "x"))
+
+	// Assert
+	if len(nodes) != 0 || len(edges) != 0 {
+		t.Errorf("got %d nodes and %d edges, want none", len(nodes), len(edges))
+	}
+	if want := ".github/CODEOWNERS: over GitHub's 3 MB limit"; strings.Join(warnings, "|") != want {
+		t.Errorf("warnings = %v, want [%s]", warnings, want)
+	}
+}
+
+// A pattern can be a file's full path, so only the location may hold it.
+func TestCodeOwnersEdgeHidesThePatternButLocatesTheRule(t *testing.T) {
+	// Act
+	nodes, edges, _ := codeOwnersIn(t, "* @global\n/k8s/prod/d.yaml @sre\n", usesSecretIn("d", "k8s/prod/d.yaml"))
+
+	// Assert
+	if len(nodes) != 1 || len(edges) != 1 {
+		t.Fatalf("got nodes %+v and edges %+v, want one of each", nodes, edges)
+	}
+	ownerID := graph.NodeID(graph.NodeOwner, "user:@sre")
+	wantNode := graph.Node{ID: ownerID, Type: graph.NodeOwner, Name: "@sre", Attrs: map[string]string{"kind": "user"}}
+	if !reflect.DeepEqual(nodes[0], wantNode) {
+		t.Errorf("node = %+v, want %+v", nodes[0], wantNode)
+	}
+	wantEdge := graph.Edge{
+		ID:         graph.EdgeID("d", ownerID, graph.EdgeOwnedBy),
+		Src:        "d",
+		Dst:        ownerID,
+		Type:       graph.EdgeOwnedBy,
+		Direction:  graph.Directed,
+		Confidence: 1.0,
+		Provenance: graph.Provenance{
+			RuleID:        "codeowners",
+			Evidence:      []string{"@sre"},
+			Locations:     []graph.Location{{File: ".github/CODEOWNERS", Line: 2, Surface: "codeowners"}},
+			MatchedTokens: []string{"@sre"},
+		},
+	}
+	if !reflect.DeepEqual(edges[0], wantEdge) {
+		t.Errorf("edge = %+v, want %+v", edges[0], wantEdge)
+	}
+}
+
+func TestCodeOwnersWithoutAFileIsNoOp(t *testing.T) {
+	// Arrange
+	opts := ScanOptions{Warn: func(file, reason string) { t.Errorf("warning %s: %s, want none", file, reason) }}
+
+	// Act
+	nodes, edges := CodeOwners(t.TempDir(), opts, []graph.Edge{usesSecretIn("x", "x")})
 
 	// Assert
 	if len(nodes) != 0 || len(edges) != 0 {
@@ -125,27 +201,22 @@ func TestCodeownersScanMissingFileIsNoOp(t *testing.T) {
 	}
 }
 
-func TestCodeownersPathIsScopedByRepo(t *testing.T) {
-	// Arrange
-	root := openRoot(t, "testdata/gha/repo")
+func TestCodeOwnersUsesGitHubsFileOrder(t *testing.T) {
+	// Arrange: GitHub reads .github/, then the root, then docs/.
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"docs/CODEOWNERS": "* @docs\n", "CODEOWNERS": "* @root\n", ".github/CODEOWNERS": "* @github\n"})
+	for _, want := range []struct{ file, owner string }{
+		{".github/CODEOWNERS", "@github"}, {"CODEOWNERS", "@root"}, {"docs/CODEOWNERS", "@docs"},
+	} {
+		// Act
+		nodes, edges := CodeOwners(root, ScanOptions{}, []graph.Edge{usesSecretIn("x", "x")})
 
-	// Act
-	a, _ := scanCodeowners(root, ScanOptions{Repo: "a"})
-	b, _ := scanCodeowners(root, ScanOptions{Repo: "b"})
-
-	// Assert: one pattern gives a node per repo, with the same name.
-	paths := map[string]graph.Node{}
-	for _, n := range append(a, b...) {
-		if n.Type == graph.NodeConsumer && n.Attrs["pattern"] == "*" {
-			paths[n.ID] = n
+		// Assert, then remove the file so the next one is found
+		if got := ownerNames(nodes, edges)["x"]; !slices.Equal(got, []string{want.owner}) {
+			t.Errorf("owners = %v, want %s from %s", got, want.owner, want.file)
 		}
-	}
-	if len(paths) != 2 {
-		t.Fatalf("nodes for pattern * = %v, want one per repo", paths)
-	}
-	for _, n := range paths {
-		if n.Name != "path:*" || (n.Attrs["repo"] != "a" && n.Attrs["repo"] != "b") {
-			t.Errorf("node = %+v, want name path:* and repo a or b", n)
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(want.file))); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

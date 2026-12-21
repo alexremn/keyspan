@@ -39,7 +39,7 @@ var keyEscaper = strings.NewReplacer("%", "%25", "/", "%2F", "#", "%23")
 // keyPart escapes one untrusted part of a canonical key, so a "/" or "#" in a
 // label or a YAML name cannot move a separator and make two keys equal. Plain
 // names come back unchanged. A last part that is a path (a workflow ref, a
-// backend key, a CODEOWNERS pattern) is left as is: nothing follows it.
+// backend key) is left as is: nothing follows it.
 func keyPart(s string) string { return keyEscaper.Replace(s) }
 
 // warn reports a skipped or partly read file; it is a no-op when Warn is nil.

@@ -73,15 +73,6 @@ func (s *ghaScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 		s.scanWorkflowFile(r, entry, addNode, addEdge)
 	}
 
-	// Fold CODEOWNERS ownership into the same gha surface result.
-	coNodes, coEdges := scanCodeowners(r, s.opts)
-	for _, n := range coNodes {
-		addNode(n)
-	}
-	for _, e := range coEdges {
-		addEdge(e)
-	}
-
 	return nodes, edges, nil
 }
 

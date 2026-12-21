@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/hmarr/codeowners"
+
 	"github.com/alexremn/keyspan/internal/graph"
 )
 
@@ -24,98 +26,134 @@ var codeownersLocations = []string{
 	"docs/CODEOWNERS",
 }
 
-type codeownersEntry struct {
-	pattern string
-	owners  []string
+// maxCodeownersSize is GitHub's limit: it ignores a larger CODEOWNERS.
+const maxCodeownersSize = 3 << 20
+
+// CodeOwners links each consumer in edges to the owners CODEOWNERS gives the
+// files it was found in: the locations of its edges, relative to root. As on
+// GitHub, the last matching rule wins and a rule without owners means no owner.
+// It returns the owner nodes and owned_by edges, each once. edges are the ones
+// the scanners emitted for root.
+func CodeOwners(root string, opts ScanOptions, edges []graph.Edge) ([]graph.Node, []graph.Edge) {
+	// Reads go through r so no symlink leads outside root; k8s reports a bad root.
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, nil
+	}
+	defer r.Close()
+	relpath, rules := readCodeowners(r, opts)
+
+	var nodes []graph.Node
+	var owned []graph.Edge
+	seen := map[string]bool{}
+	for _, e := range edges {
+		for _, loc := range e.Provenance.Locations {
+			rule, err := rules.Match(loc.File)
+			if err != nil || rule == nil {
+				continue
+			}
+			for _, owner := range rule.Owners {
+				node := ownerNode(owner.String())
+				edge := ownedByEdge(e.Src, node, graph.Location{File: relpath, Line: rule.LineNumber, Surface: "codeowners"})
+				if !seen[node.ID] {
+					seen[node.ID] = true
+					nodes = append(nodes, node)
+				}
+				if !seen[edge.ID] {
+					seen[edge.ID] = true
+					owned = append(owned, edge)
+				}
+			}
+		}
+	}
+	return nodes, owned
 }
 
-// scanCodeowners locates the first CODEOWNERS file in r and emits Owner nodes
-// plus owned_by edges (resource pattern -> owner). Missing file is a no-op; a
-// file that cannot be read or parsed is skipped with a warning.
-func scanCodeowners(r *os.Root, opts ScanOptions) ([]graph.Node, []graph.Edge) {
-	relpath, ok := findCodeowners(r, opts)
+// readCodeowners returns the path and the rules of the CODEOWNERS in r. A file
+// that is missing or, with a warning, cannot be used gives no rules.
+func readCodeowners(r *os.Root, opts ScanOptions) (string, codeowners.Ruleset) {
+	relpath, size, ok := findCodeowners(r, opts)
 	if !ok {
-		return nil, nil
+		return "", nil
+	}
+	if size > maxCodeownersSize {
+		opts.warn(relpath, "over GitHub's 3 MB limit")
+		return "", nil
 	}
 	content, err := r.ReadFile(relpath)
 	if err != nil {
 		opts.warn(relpath, "cannot be read")
-		return nil, nil
+		return "", nil
 	}
-	entries, err := parseCodeowners(content)
-	if err != nil {
+	return relpath, parseCodeowners(content, relpath, opts)
+}
+
+// parseCodeowners parses one line at a time, because the library rejects a whole
+// file for one bad line while GitHub skips only that line. The skipped lines
+// give one warning without the library's error, which quotes them.
+func parseCodeowners(content []byte, relpath string, opts ScanOptions) codeowners.Ruleset {
+	var rules codeowners.Ruleset
+	var skipped, firstSkipped int
+	lines := bufio.NewScanner(bytes.NewReader(content))
+	for n := 1; lines.Scan(); n++ {
+		parsed, err := codeowners.ParseFile(strings.NewReader(lines.Text()))
+		if err != nil {
+			if skipped++; skipped == 1 {
+				firstSkipped = n
+			}
+			continue
+		}
+		for _, rule := range parsed {
+			rule.LineNumber = n
+			rules = append(rules, rule)
+		}
+	}
+	if lines.Err() != nil {
 		opts.warn(relpath, "not valid CODEOWNERS")
-		return nil, nil
+		return nil
 	}
-	return codeownersGraph(entries, relpath, opts.Repo)
+	if skipped > 0 {
+		opts.warn(relpath, fmt.Sprintf("%d line(s) not understood, first at line %d; their rules are skipped", skipped, firstSkipped))
+	}
+	return rules
 }
 
-// codeownersGraph emits a resource node per pattern, keyed by the repo, an Owner
-// node per owner and an owned_by edge between them, each once.
-func codeownersGraph(entries []codeownersEntry, relpath, repo string) ([]graph.Node, []graph.Edge) {
-	var nodes []graph.Node
-	var edges []graph.Edge
-	seenNode := map[string]bool{}
-	seenEdge := map[string]bool{}
-
-	for _, entry := range entries {
-		resourceName := "path:" + entry.pattern
-		resourceID := graph.NodeID(graph.NodeConsumer, "path:"+keyPart(repo)+"/"+entry.pattern)
-		if !seenNode[resourceID] {
-			seenNode[resourceID] = true
-			nodes = append(nodes, graph.Node{
-				ID:    resourceID,
-				Type:  graph.NodeConsumer,
-				Name:  resourceName,
-				Attrs: map[string]string{"surface": "codeowners", "pattern": entry.pattern, "repo": repo},
-			})
-		}
-		for _, raw := range entry.owners {
-			kind, key := ownerKindAndKey(raw)
-			ownerID := graph.NodeID(graph.NodeOwner, key)
-			if !seenNode[ownerID] {
-				seenNode[ownerID] = true
-				nodes = append(nodes, graph.Node{
-					ID:    ownerID,
-					Type:  graph.NodeOwner,
-					Name:  raw,
-					Attrs: map[string]string{"kind": kind},
-				})
-			}
-			edgeID := graph.EdgeID(resourceID, ownerID, graph.EdgeOwnedBy)
-			if seenEdge[edgeID] {
-				continue
-			}
-			seenEdge[edgeID] = true
-			edges = append(edges, ownedByEdge(edgeID, resourceID, ownerID, raw, entry.pattern, relpath))
-		}
+// ownerNode is the Owner node of a CODEOWNERS owner: @user, @org/team or an e-mail.
+func ownerNode(owner string) graph.Node {
+	kind, key := ownerKindAndKey(owner)
+	return graph.Node{
+		ID:    graph.NodeID(graph.NodeOwner, key),
+		Type:  graph.NodeOwner,
+		Name:  owner,
+		Attrs: map[string]string{"kind": kind},
 	}
-	return nodes, edges
 }
 
-// ownedByEdge is the owned_by edge from a CODEOWNERS pattern to one owner.
-func ownedByEdge(edgeID, resourceID, ownerID, owner, pattern, relpath string) graph.Edge {
+// ownedByEdge links a consumer to an owner named by the CODEOWNERS rule at rule.
+// The rule's pattern is left out, as it can be a file's path: only the location,
+// hidden unless asked for, leads to it.
+func ownedByEdge(consumerID string, owner graph.Node, rule graph.Location) graph.Edge {
 	return graph.Edge{
-		ID:         edgeID,
-		Src:        resourceID,
-		Dst:        ownerID,
+		ID:         graph.EdgeID(consumerID, owner.ID, graph.EdgeOwnedBy),
+		Src:        consumerID,
+		Dst:        owner.ID,
 		Type:       graph.EdgeOwnedBy,
 		Direction:  graph.Directed,
 		Confidence: 1.0,
 		Provenance: graph.Provenance{
 			RuleID:        codeownersRuleID,
-			Evidence:      []string{fmt.Sprintf("%s owns %s", owner, pattern)},
-			Locations:     []graph.Location{{File: relpath, Surface: "codeowners"}},
-			MatchedTokens: []string{pattern},
+			Evidence:      []string{owner.Name},
+			Locations:     []graph.Location{rule},
+			MatchedTokens: []string{owner.Name},
 		},
 	}
 }
 
-// findCodeowners returns the relative path of the first CODEOWNERS in r that is
+// findCodeowners returns the relative path and size of the first CODEOWNERS in r that is
 // a regular file. A symlink at the last element is not followed: like any other
 // non-regular file it is skipped with a warning. A path that leads outside r
 // warns that it cannot be read; a missing file or a directory is skipped silently.
-func findCodeowners(r *os.Root, opts ScanOptions) (string, bool) {
+func findCodeowners(r *os.Root, opts ScanOptions) (string, int64, bool) {
 	for _, rel := range codeownersLocations {
 		info, err := r.Lstat(rel)
 		switch {
@@ -130,33 +168,9 @@ func findCodeowners(r *os.Root, opts ScanOptions) (string, bool) {
 			opts.warn(rel, "not a regular file")
 			continue
 		}
-		return rel, true
+		return rel, info.Size(), true
 	}
-	return "", false
-}
-
-// parseCodeowners parses CODEOWNERS content into entries, skipping blanks/comments.
-func parseCodeowners(content []byte) ([]codeownersEntry, error) {
-	var entries []codeownersEntry
-	scanner := bufio.NewScanner(bytes.NewReader(content))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		entries = append(entries, codeownersEntry{
-			pattern: fields[0],
-			owners:  fields[1:],
-		})
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return entries, nil
+	return "", 0, false
 }
 
 // ownerKindAndKey classifies a CODEOWNERS owner token and returns its kind and canonicalKey.

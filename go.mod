@@ -3,6 +3,7 @@ module github.com/alexremn/keyspan
 go 1.26.0
 
 require (
+	github.com/hmarr/codeowners v1.2.1
 	github.com/mattn/go-isatty v0.0.24
 	github.com/spf13/cobra v1.10.2
 	gopkg.in/yaml.v3 v3.0.1
