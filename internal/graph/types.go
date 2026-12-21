@@ -59,6 +59,13 @@ const (
 	BandMediumThreshold  = 0.60
 )
 
+// Correlation rule IDs, as written in a correlates edge's provenance.
+const (
+	RuleFingerprintMatch = "fingerprint-match"
+	RuleReferenceChain   = "reference-chain"
+	RuleNameMatch        = "name-match"
+)
+
 // Location is a file/line reference for a piece of evidence.
 type Location struct {
 	File    string `json:"file"`
