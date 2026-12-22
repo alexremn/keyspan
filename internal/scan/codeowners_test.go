@@ -151,6 +151,13 @@ func TestCodeOwnersSkipsRulesItCannotUse(t *testing.T) {
 	}{
 		{"a bare slash crashes the library's matcher", "/ @x", "@global", true},
 		{"a bare slash without owners", "/", "@global", true},
+		{"every folder, which the library never matches", "**/ @x", "@global", true},
+		{"every folder from the root", "/**/ @x", "@global", true},
+		{"two leading double asterisks", "**/** @x", "@global", true},
+		{"two leading double asterisks and a name", "/**/**/x @x", "@global", true},
+		{"one double asterisk", "** @x", "@x", false},
+		{"one leading double asterisk", "**/x @x", "@x", false},
+		{"a name that starts with asterisks", "**/**x @x", "@x", false},
 		{"over 100 owners", "* " + strings.Repeat("@x ", 101), "@global", true},
 		{"100 owners", "* " + strings.Repeat("@x ", 100), "@x", false},
 		{"a user name longer than GitHub allows", "* " + longest + "a", "@global", true},
