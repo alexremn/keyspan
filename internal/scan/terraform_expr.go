@@ -150,7 +150,8 @@ func (m *tfModule) dataAt(expr hclsyntax.Expression, depth int) any {
 		if v, ok := m.jsonData(e, depth+1); ok {
 			return v
 		}
-		leaf.every = isEverySecret(m.partText(e)) // also when its region is not known
+		// Its region may not be known, or its start may be in a local.
+		leaf.every = isEverySecret(m.partText(e)) || isEverySecret(m.text(e))
 	}
 	leaf.text, leaf.secrets = m.text(expr), m.secretsIn(expr)
 	leaf.readers = m.refs(expr, tfRole, tfUser)

@@ -33,82 +33,117 @@ func (m *tfModule) passwordsIn(e hclsyntax.Expression) map[string]bool {
 	if r := e.Range(); !m.spend(tfStepCost + r.End.Byte - r.Start.Byte) {
 		return nil
 	}
-	found := map[string]bool{}
-	p := tfPaths{read: map[hclsyntax.Expression]bool{}, loops: map[string]tfPath{}}
-	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics {
-		switch n := n.(type) {
-		case *hclsyntax.ForExpr:
-			p.loops[n.ValVar] = p.of(n.CollExpr)
-		case *hclsyntax.RelativeTraversalExpr, *hclsyntax.SplatExpr, *hclsyntax.ScopeTraversalExpr:
-			x := n.(hclsyntax.Expression)
-			if p.read[x] { // it is a part of a longer path
-				break
-			}
-			path := p.of(x)
-			if a := path.attrs; len(a) > 0 && a[0] == tfManagedSecret && (len(a) == 1 || a[1] == "secret_arn") {
-				found[path.resource] = true
-			}
+	p := tfPasswords{found: map[string]bool{}, seen: map[tfPlace]bool{}, items: map[*hclsyntax.AnonSymbolExpr]hclsyntax.Expression{}}
+	p.read(e, tfWhole, nil)
+	return p.found
+}
+
+// tfTaken says what is taken from a value, as far as it matters for a password.
+type tfTaken int
+
+const (
+	tfWhole    tfTaken = iota // all of it
+	tfARN                     // its secret_arn
+	tfPassword                // its master_user_secret, or the secret_arn of that
+	tfElse                    // something else
+)
+
+// from returns what is taken from a value when taken is what is taken from the value
+// after steps. Indexes don't count: they select an instance or an item.
+func (taken tfTaken) from(steps hcl.Traversal) tfTaken {
+	for _, step := range slices.Backward(steps) {
+		attr, ok := step.(hcl.TraverseAttr)
+		switch {
+		case !ok:
+		case attr.Name == "secret_arn" && taken == tfWhole:
+			taken = tfARN
+		case attr.Name == tfManagedSecret && (taken == tfWhole || taken == tfARN):
+			taken = tfPassword
+		default:
+			taken = tfElse
 		}
-		return nil
-	})
-	return found
+	}
+	return taken
 }
 
-// maxPathAttrs is how many attributes of a path are kept: more say nothing about a
-// secret, and copying them for each step of a long path would take too long.
-const maxPathAttrs = 2
-
-// tfPath is a resource, "" when it is something else, and the first attributes that
-// an expression takes from it, one from the other. Indexes are left out.
-type tfPath struct {
-	resource string
-	attrs    []string
+// tfPasswords finds the passwords in one expression. It reads a part of it at most
+// once for each kind of tfTaken, however often loops refer to it.
+type tfPasswords struct {
+	found map[string]bool // the addresses of the resources
+	seen  map[tfPlace]bool
+	items map[*hclsyntax.AnonSymbolExpr]hclsyntax.Expression // what a splat goes over
 }
 
-// tfPaths finds the paths in one expression.
-type tfPaths struct {
-	read  map[hclsyntax.Expression]bool // the expressions that are part of a path
-	loops map[string]tfPath             // what the variable of a loop stands for
+type tfPlace struct {
+	e     hclsyntax.Expression
+	taken tfTaken
 }
 
-func (p tfPaths) of(e hclsyntax.Expression) tfPath {
-	p.read[e] = true
+// tfLoop is a for expression around the one that is read.
+type tfLoop struct {
+	*hclsyntax.ForExpr
+	outer *tfLoop
+}
+
+// read looks for passwords in e, from whose value taken is taken.
+func (p tfPasswords) read(e hclsyntax.Expression, taken tfTaken, in *tfLoop) {
+	if p.seen[tfPlace{e, taken}] {
+		return
+	}
+	p.seen[tfPlace{e, taken}] = true
 	switch e := e.(type) {
 	case *hclsyntax.ScopeTraversalExpr:
-		if in, ok := p.loops[e.Traversal.RootName()]; ok {
-			return in.then(attrNames(e.Traversal))
+		root := e.Traversal.RootName()
+		for l := in; l != nil; l = l.outer {
+			if root == l.ValVar {
+				p.read(l.CollExpr, taken.from(e.Traversal[1:]), l.outer)
+				return
+			}
+			if root == l.KeyVar {
+				return
+			}
 		}
-		if attr, ok := nth(e.Traversal, 1).(hcl.TraverseAttr); ok {
-			return tfPath{e.Traversal.RootName() + "." + attr.Name, attrNames(e.Traversal[2:])}
+		if attr, ok := nth(e.Traversal, 1).(hcl.TraverseAttr); ok && taken.from(e.Traversal[2:]) == tfPassword {
+			p.found[root+"."+attr.Name] = true
 		}
 	case *hclsyntax.RelativeTraversalExpr:
-		return p.of(e.Source).then(attrNames(e.Traversal))
+		p.read(e.Source, taken.from(e.Traversal), in)
 	case *hclsyntax.SplatExpr:
-		return p.of(e.Source).then(p.of(e.Each).attrs)
+		p.items[e.Item] = e.Source
+		p.read(e.Each, taken, in)
+	case *hclsyntax.AnonSymbolExpr:
+		if source := p.items[e]; source != nil {
+			p.read(source, taken, in)
+		}
 	case *hclsyntax.IndexExpr:
-		return p.of(e.Collection)
+		p.read(e.Collection, taken, in)
 	case *hclsyntax.ParenthesesExpr:
-		return p.of(e.Expression)
-	case *hclsyntax.FunctionCallExpr: // such as values(x), one(x) or element(x, 0)
-		if len(e.Args) > 0 {
-			return p.of(e.Args[0])
+		p.read(e.Expression, taken, in)
+	case *hclsyntax.TemplateWrapExpr:
+		p.read(e.Wrapped, taken, in)
+	case *hclsyntax.ConditionalExpr:
+		p.read(e.TrueResult, taken, in)
+		p.read(e.FalseResult, taken, in)
+	case *hclsyntax.FunctionCallExpr: // such as values(x), merge(x, y) or try(x, y)
+		for _, arg := range e.Args {
+			p.read(arg, taken, in)
 		}
-	}
-	return tfPath{}
-}
-
-func (p tfPath) then(attrs []string) tfPath {
-	attrs = attrs[:min(len(attrs), maxPathAttrs-len(p.attrs))]
-	return tfPath{p.resource, slices.Concat(p.attrs, attrs)}
-}
-
-// attrNames returns the names of the first attributes among steps.
-func attrNames(steps hcl.Traversal) []string {
-	var names []string
-	for _, step := range steps {
-		if attr, ok := step.(hcl.TraverseAttr); ok && len(names) < maxPathAttrs {
-			names = append(names, attr.Name)
+	case *hclsyntax.TupleConsExpr:
+		for _, item := range e.Exprs {
+			p.read(item, taken, in)
 		}
+	case *hclsyntax.ObjectConsExpr: // the attribute can be the key of an item
+		for _, item := range e.Items {
+			p.read(item.ValueExpr, taken, in)
+			p.read(item.ValueExpr, tfWhole, in)
+		}
+	case *hclsyntax.ForExpr:
+		p.read(e.ValExpr, taken, &tfLoop{e, in})
+	case *hclsyntax.TemplateExpr:
+		for _, part := range e.Parts {
+			p.read(part, tfWhole, in)
+		}
+	case *hclsyntax.TemplateJoinExpr:
+		p.read(e.Tuple, tfWhole, in)
 	}
-	return names
 }
