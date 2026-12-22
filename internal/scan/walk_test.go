@@ -101,8 +101,10 @@ func TestScannersCheckALimitedNumberOfLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink("/nowhere", filepath.Join(root, "past the limit")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"past the limit", "past the limit too"} {
+		if err := os.Symlink("/nowhere", filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var warnings []string
 	s := newK8sScanner(ScanOptions{Repo: "r", Warn: func(file, reason string) { warnings = append(warnings, filepath.Base(file)+": "+reason) }})
