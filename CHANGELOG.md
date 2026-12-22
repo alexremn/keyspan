@@ -29,6 +29,8 @@ recreated.
   shown by its name.
 - `--fingerprint-inline` could link two Secrets by a public key or a certificate:
   `sshpublickey`, `ssh_pub_key`, or `ca.crt` or `known_hosts` as the only key.
+- A command that ran while a scan was saving could read part of the old graph and
+  part of the new one.
 - Scans that created one new database at the same time could fail with `table meta
   already exists`.
 - An unknown `--format` exited 1, and `export` ignored extra arguments. Both now
@@ -39,11 +41,13 @@ recreated.
 - `--min-confidence` must be from 0 to 1.
 - `blast-radius`, `list`, `export`, `recorrelate` and `forget` fail (exit 1) when
   the database does not exist. They created an empty one and found nothing.
-- After 50,000 mounts of Kubernetes Secrets in a scan, a volume counts only for
-  its first container. The scan warns, and the Action's comment then says that the
+- A volume that takes a scan over 50,000 mounts of Kubernetes Secrets counts only
+  for its first container. The scan warns, and the Action's comment then says that the
   report is incomplete.
+- A scan stops at 200,000 uses of Kubernetes Secrets, with the same warning and
+  comment. YAML aliases can repeat a use for a few bytes.
 - A manifest or a Secret reference whose name is over 253 characters, which
-  Kubernetes refuses, is ignored with a warning.
+  Kubernetes refuses, is ignored with a warning, and so is a backend key over 2048.
 - A `--db` file that is not a keyspan database is refused unchanged. Its mode was
   set to `0600`, and keyspan's tables were added to another program's database.
 
