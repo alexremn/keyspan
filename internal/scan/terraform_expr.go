@@ -5,6 +5,7 @@ package scan
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -105,7 +106,7 @@ func (m *tfModule) dataAt(expr hclsyntax.Expression, depth int) any {
 		return []any{m.dataAt(e.TrueResult, depth+1), m.dataAt(e.FalseResult, depth+1)}
 	case *hclsyntax.FunctionCallExpr:
 		switch {
-		case e.Name == "jsonencode" && len(e.Args) == 1:
+		case slices.Contains([]string{"jsonencode", "sensitive", "nonsensitive"}, e.Name) && len(e.Args) == 1:
 			return m.dataAt(e.Args[0], depth+1)
 		case e.Name == "concat" || e.Name == "flatten":
 			return m.list(e.Args, depth+1)

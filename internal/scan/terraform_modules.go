@@ -195,6 +195,12 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 				secrets = append(secrets, m.secretOf[a]...)
 			}
 		}
+		for _, kind := range tfDatabases {
+			if a := blockAddress(t, kind); m.secretOf[a] != nil && !found[a] && m.namesPassword(e, t[2:]) {
+				found[a] = true
+				secrets = append(secrets, m.secretOf[a]...)
+			}
+		}
 		for _, kind := range []string{tfDataSecret, tfDataVersion, tfVersion} {
 			if a := blockAddress(t, kind); a != "" && !looked[a] {
 				looked[a] = true
@@ -216,6 +222,21 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 		secrets = unique(secrets)
 	}
 	return secrets, ports
+}
+
+// namesPassword reports whether steps, which e takes from a database, lead to the
+// secret with its password. Its other attributes, such as the endpoint, do not.
+func (m *tfModule) namesPassword(e hclsyntax.Expression, steps hcl.Traversal) bool {
+	var names []string
+	for _, step := range steps {
+		if attr, ok := step.(hcl.TraverseAttr); ok {
+			names = append(names, attr.Name)
+		}
+	}
+	if len(names) == 0 { // as in aws_db_instance.x[*].master_user_secret
+		return slices.Contains(m.namesIn(e), tfManagedSecret)
+	}
+	return names[0] == tfManagedSecret && (len(names) == 1 || names[1] == "secret_arn")
 }
 
 // lookup adds the secret that a data block, or a version of a secret, names, and

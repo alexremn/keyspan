@@ -59,6 +59,9 @@ func tfScan(t *testing.T, files map[string]string) (secrets, links, warnings []s
 
 const tfDB = "resource \"aws_secretsmanager_secret\" \"db\" {\n  name = \"prod/db\"\n}\n"
 
+// tfDatabase is a database whose password RDS keeps in Secrets Manager.
+const tfDatabase = "resource \"aws_db_instance\" \"main\" {\n  manage_master_user_password = true\n}\n"
+
 func TestTerraformSecrets(t *testing.T) {
 	secret := func(attrs string) string {
 		return "resource \"aws_secretsmanager_secret\" \"x\" {\n" + attrs + "\n}\n"
@@ -92,6 +95,12 @@ func TestTerraformSecrets(t *testing.T) {
 		{"two folders", map[string]string{"a/a.tf": secret(""), "b/a.tf": secret("")}, []string{"a " + address, "b " + address}},
 		{"hidden folder of the same name", map[string]string{"prod/a.tf": secret(""), ".prod/a.tf": secret("")}, []string{".prod " + address, "prod " + address}},
 		{"other resources", map[string]string{"a.tf": "resource \"aws_secretsmanager_secret_version\" \"x\" {\n  secret_string = \"s\"\n}\n"}, nil},
+		{"password that RDS manages", map[string]string{"a.tf": tfDatabase}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
+		{"password that RDS manages for a cluster", map[string]string{"a.tf": strings.Replace(tfDatabase, "aws_db_instance", "aws_rds_cluster", 1)}, []string{"aws_rds_cluster.main.master_user_secret unnamed"}},
+		{"password that RDS may manage", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= var.managed", 1)}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
+		{"password that RDS does not manage", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= false", 1)}, nil},
+		{"password that RDS is not told to manage", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= null", 1)}, nil},
+		{"database with a password of its own", map[string]string{"a.tf": "resource \"aws_db_instance\" \"main\" {\n  password = \"x\"\n}\n"}, nil},
 		{"vendored module", map[string]string{".terraform/modules/m/a.tf": secret(""), "x/.terraform/a.tf": secret("")}, nil},
 	}
 	for _, tt := range tests {
@@ -292,12 +301,55 @@ func TestTerraformReaders(t *testing.T) {
 		{"task from a local", task("jsonencode(local.c)") + "locals {\n  c = [{ name = \"app\", secrets = [{ name = \"DB\", valueFrom = " + arn + " }] }]\n}\n", []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
 		{"task with a container name that is too long", task(`jsonencode([{ name = "` + strings.Repeat("n", 256) + `", secrets = [{ name = "DB", valueFrom = ` + arn + ` }] }])`), []string{"aws_ecs_task_definition.t [0] injects prod/db"}},
 		{"task with secrets for each item", task("jsonencode([{ name = \"app\", secrets = [for k, s in { db = aws_secretsmanager_secret.db } : { name = k, valueFrom = s.arn }] }])"), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task that is not sensitive", task(`nonsensitive(jsonencode([{ name = "app", secrets = [{ name = "DB", valueFrom = ` + arn + ` }] }]))`), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task that is sensitive", task(`sensitive(jsonencode([{ name = "app", secrets = [{ name = "DB", valueFrom = ` + arn + ` }] }]))`), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
 		{"task from a file", task(`file("t.json")`), nil},
 		{"task from a template", task(`templatefile("t.json", { arn = ` + arn + ` })`), nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, links, warnings := tfScan(t, map[string]string{"secret.tf": tfDB, "use.tf": tt.content})
+			if !slices.Equal(links, tt.want) {
+				t.Errorf("links = %q, want %q", links, tt.want)
+			}
+			if len(warnings) > 0 {
+				t.Errorf("warnings = %q", warnings)
+			}
+		})
+	}
+}
+
+func TestTerraformReadersOfAPasswordThatRDSManages(t *testing.T) {
+	const managed = "aws_db_instance.main.master_user_secret"
+	role := func(resource string) string {
+		return "resource \"aws_iam_role_policy\" \"p\" {\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:GetSecretValue\", Resource = " + resource + " }] })\n}\n"
+	}
+	reads := []string{"aws_iam_role.app references " + managed}
+	tests := []struct {
+		name, content string
+		want          []string
+	}{
+		{"by its ARN", role(managed + "[0].secret_arn"), reads},
+		{"of a counted database", role("aws_db_instance.main[0].master_user_secret[0].secret_arn"), reads},
+		{"of one database of many", role(`aws_db_instance.main["a"].master_user_secret[0].secret_arn`), reads},
+		{"by the ARNs of a splat", role(managed + "[*].secret_arn"), reads},
+		{"by an old splat", role(managed + ".0.secret_arn"), reads},
+		{"of all databases of a resource", role("aws_db_instance.main[*].master_user_secret[0].secret_arn"), reads},
+		{"in a function", role("one(" + managed + "[*].secret_arn)"), reads},
+		{"by a pattern after its ARN", role("\"${" + managed + "[0].secret_arn}*\""), reads},
+		{"by a local", role("local.db.arn") + "locals {\n  db = { arn = " + managed + "[0].secret_arn }\n}\n", reads},
+		{"by a data source", role("data.aws_secretsmanager_secret_version.v.arn") + "data \"aws_secretsmanager_secret_version\" \"v\" {\n  secret_id = " + managed + "[0].secret_arn\n}\n", reads},
+		{"container", "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = jsonencode([{ name = \"app\", secrets = [{ name = \"P\", valueFrom = \"${" + managed + "[0].secret_arn}:password::\" }] }])\n}\n",
+			[]string{"aws_ecs_task_definition.t [app] injects " + managed}},
+		{"of the key only", role(managed + "[0].kms_key_id"), nil},
+		{"of the database", role("aws_db_instance.main.arn"), nil},
+		{"of the endpoint", role("aws_db_instance.main[0].endpoint"), nil},
+		{"of the endpoints", role("aws_db_instance.main[*].endpoint"), nil},
+		{"of another database", role("aws_db_instance.other.master_user_secret[0].secret_arn"), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, links, warnings := tfScan(t, map[string]string{"db.tf": tfDatabase, "use.tf": tt.content})
 			if !slices.Equal(links, tt.want) {
 				t.Errorf("links = %q, want %q", links, tt.want)
 			}
