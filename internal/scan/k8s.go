@@ -38,13 +38,19 @@ var workloadKinds = map[string]bool{
 // injects/mounts/pulls/syncs/owned_by edges. It reads KEY NAMES ONLY and never
 // decodes secret data:/stringData: values unless FingerprintInline is set.
 type k8sScanner struct {
-	opts   ScanOptions
-	mounts int // mounts edges emitted by the current Scan
+	opts       ScanOptions
+	mounts     int  // mounts edges emitted by the current Scan
+	overMounts bool // the current Scan has warned about maxK8sMounts
 }
 
 // maxK8sMounts bounds a scan: a manifest of a few KB can multiply its containers
 // by the Secrets of a volume they all mount. 111 real workloads have 15 in all.
+// Past it a volume counts for one container, so that no Secret is lost.
 const maxK8sMounts = 50000
+
+// maxK8sName is the longest name Kubernetes accepts, for any object. A longer one
+// would be stored again in every edge.
+const maxK8sName = 253
 
 func newK8sScanner(opts ScanOptions) *k8sScanner {
 	return &k8sScanner{opts: opts}
@@ -55,7 +61,7 @@ func (s *k8sScanner) Name() string { return "k8s" }
 func (s *k8sScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
 	var nodes []graph.Node
 	var edges []graph.Edge
-	s.mounts = 0
+	s.mounts, s.overMounts = 0, false
 
 	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		rel, relErr := filepath.Rel(root, path)
@@ -160,6 +166,9 @@ func manifests(raw any, out []map[string]any) []map[string]any {
 
 // dispatch routes a single decoded manifest by its kind.
 func (s *k8sScanner) dispatch(doc map[string]any, rel string) ([]graph.Node, []graph.Edge) {
+	if len(s.validNames(rel, metaName(doc), metaNamespace(doc))) < 2 {
+		return nil, nil
+	}
 	kind, _ := doc["kind"].(string)
 	switch {
 	case workloadKinds[kind]:
@@ -173,6 +182,16 @@ func (s *k8sScanner) dispatch(doc map[string]any, rel string) ([]graph.Node, []g
 	default:
 		return nil, nil
 	}
+}
+
+// validNames returns the names that Kubernetes would accept by their length, and
+// warns when it leaves one out.
+func (s *k8sScanner) validNames(rel string, names ...string) []string {
+	valid := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return len(n) > maxK8sName })
+	if len(valid) < len(names) {
+		s.opts.warn(rel, fmt.Sprintf("a name over %d characters, which Kubernetes refuses; ignored", maxK8sName))
+	}
+	return valid
 }
 
 func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph.Node, []graph.Edge) {
@@ -216,8 +235,8 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 			nodes = append(nodes, owner)
 			edges = append(edges, oe)
 		}
-		link(consumer.ID, envSecretKeyRefs(c), graph.EdgeInjects, "secretKeyRef")       // env[].valueFrom.secretKeyRef
-		link(consumer.ID, envFromSecretRefs(c), graph.EdgeInjects, "envFrom.secretRef") // envFrom[].secretRef
+		link(consumer.ID, s.validNames(rel, envSecretKeyRefs(c)...), graph.EdgeInjects, "secretKeyRef")       // env[].valueFrom.secretKeyRef
+		link(consumer.ID, s.validNames(rel, envFromSecretRefs(c)...), graph.EdgeInjects, "envFrom.secretRef") // envFrom[].secretRef
 	}
 	volumes, _ := spec["volumes"].([]any)
 	for _, v := range volumes {
@@ -227,16 +246,20 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 		if len(consumers) == 0 {
 			consumers = []string{firstConsumerID}
 		}
-		secrets := volumeSecrets(volume) // volumes[].secret, volumes[].projected
-		for _, consumerID := range consumers {
-			if s.mounts += len(secrets); s.mounts > maxK8sMounts {
-				s.opts.warn(rel, fmt.Sprintf("over %d mounts of Secrets in this scan; the rest are ignored", maxK8sMounts))
-				break
+		secrets := s.validNames(rel, volumeSecrets(volume)...) // volumes[].secret, volumes[].projected
+		if len(consumers) > 1 && s.mounts+len(consumers)*len(secrets) > maxK8sMounts {
+			consumers = consumers[:1]
+			if !s.overMounts {
+				s.opts.warn(rel, fmt.Sprintf("over %d mounts of Secrets in this scan; from here on only the first container of each volume counts, the rest are ignored", maxK8sMounts))
 			}
+			s.overMounts = true
+		}
+		s.mounts += len(consumers) * len(secrets)
+		for _, consumerID := range consumers {
 			link(consumerID, secrets, graph.EdgeMounts, "volume.secret")
 		}
 	}
-	link(firstConsumerID, imagePullSecrets(spec), graph.EdgePulls, "imagePullSecret") // imagePullSecrets[].name, lower signal
+	link(firstConsumerID, s.validNames(rel, imagePullSecrets(spec)...), graph.EdgePulls, "imagePullSecret") // imagePullSecrets[].name, lower signal
 
 	return nodes, edges
 }
@@ -464,7 +487,7 @@ var (
 // public host keys.
 var openEndings = []string{"user", "name", "login", "email", "host", "url", "uri",
 	"port", "endpoint", "region", "address", "crt", "cert", "certificate",
-	"capem", "cabundle", "knownhosts"}
+	"cabundle", "knownhosts"}
 
 // credentialRank says whether a Secret key names a password, secret or token
 // (credentialSecret), another key (credentialKey), or no credential.
@@ -494,6 +517,10 @@ func isPublic(key string) bool {
 
 // notSecret reports whether key names something other than a credential.
 func notSecret(key string) bool {
+	words := wordRe.FindAllString(strings.ToLower(key), -1)
+	if n := len(words); n > 1 && words[n-2] == "ca" && words[n-1] == "pem" { // not replica.pem
+		return true
+	}
 	return isPublic(key) || hasAnySuffix(strings.ToLower(nonAlnum.ReplaceAllString(key, "")), openEndings)
 }
 
@@ -543,7 +570,7 @@ func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph
 	if targetName == "" {
 		targetName = metaName(doc) // the default in ESO
 	}
-	if targetName == "" {
+	if targetName == "" || len(s.validNames(rel, targetName)) == 0 {
 		// No materialized Secret to pivot on; nothing structural to emit.
 		return nil, nil
 	}
