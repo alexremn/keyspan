@@ -4,6 +4,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	_ "embed"
@@ -104,12 +105,12 @@ const minSQLiteSize = 512
 // mode or content. A missing or empty file is fine, and so is a DB without tables.
 func checkFile(path string) error {
 	// SQLite keeps the -wal file beside the file itself, not beside a link to it.
-	path, info, err := statTarget(path)
+	target, info, err := statTarget(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("read db file: %w", err)
+		return fmt.Errorf("read db file %q: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%q is not a regular file", path)
@@ -125,10 +126,10 @@ func checkFile(path string) error {
 	// A read-only connection to a WAL DB creates a missing -wal file and leaves it
 	// behind. Without one all content is in the file itself, so it needs no WAL.
 	params := "?mode=ro&_pragma=busy_timeout(5000)"
-	if _, err := os.Stat(path + "-wal"); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(target + "-wal"); errors.Is(err, fs.ErrNotExist) {
 		params += "&immutable=1"
 	}
-	db, err := sql.Open("sqlite", sqliteURI(path)+params)
+	db, err := sql.Open("sqlite", sqliteURI(target)+params)
 	if err != nil {
 		return fmt.Errorf("open sqlite: %w", err)
 	}
@@ -566,7 +567,14 @@ func replaceCorrelations(tx *sql.Tx, runID int64, edges []graph.Edge) error {
 // whose key sorts first wins, except that a node with no fingerprint takes the
 // first one a later row has.
 func (s *Store) LoadGraph() (*graph.Graph, error) {
-	return loadGraph(s.db)
+	// One read transaction, so that a scan that commits meanwhile is seen whole or
+	// not at all.
+	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return loadGraph(tx)
 }
 
 // querier is what loadGraph needs from *sql.DB and *sql.Tx.

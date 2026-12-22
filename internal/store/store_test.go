@@ -1010,3 +1010,88 @@ func TestConcurrentFirstOpensShareOneDB(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenGivesASaltToADBWithoutOne(t *testing.T) {
+	// An older version that was stopped while it created the DB leaves this.
+	path := filepath.Join(t.TempDir(), "k.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DELETE FROM meta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if len(s.Salt()) != saltBytes {
+			t.Errorf("salt has %d bytes, want %d", len(s.Salt()), saltBytes)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestLoadGraphIsNeverHalfWritten(t *testing.T) {
+	// Arrange: a writer that swaps one linked pair of nodes for another.
+	path := filepath.Join(t.TempDir(), "k.db")
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	reader, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	pair := func(i int) []SourceRows {
+		a, b := fmt.Sprintf("a%d", i%2), fmt.Sprintf("b%d", i%2)
+		return []SourceRows{{Source: Source{Key: "scan:x", Label: "x"},
+			Nodes: []graph.Node{{ID: a, Type: graph.NodeConsumer}, {ID: b, Type: graph.NodeSecret}},
+			Edges: []graph.Edge{{ID: a + b, Src: a, Dst: b, Type: graph.EdgeInjects}}}}
+	}
+	run, err := writer.BeginRun("scan", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if _, err := writer.ReplaceSources(run, pair(i), func(*graph.Graph) []graph.Edge { return nil }); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+
+	// Act and assert
+	for range 500 {
+		g, err := reader.LoadGraph()
+		if err != nil {
+			t.Errorf("LoadGraph: %v", err)
+			break
+		}
+		for _, e := range g.Edges() {
+			if _, ok := g.Node(e.Src); !ok {
+				t.Fatalf("edge %s was read without its nodes", e.ID)
+			}
+		}
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Errorf("writer: %v", err)
+	}
+}
