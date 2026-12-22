@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 After you upgrade, scan and ingest again. The database does not need to be
 recreated.
 
+### Added
+
+- `scan` reads Terraform (`*.tf`): AWS Secrets Manager secrets, the IAM roles,
+  users and groups whose policies may read them, and the ECS containers that get
+  them. A secret whose name is readable is linked at 0.55 to the ExternalSecret
+  key or workflow secret of that name, so `blast-radius` of a Kubernetes Secret
+  now also shows who can read its value in AWS. It needs no AWS access. The README
+  lists what is not seen.
+- The Action's report shows Terraform readers of the secrets in the changed YAML
+  files. It says when a pull request changes Terraform, which it does not analyse,
+  and that the report is incomplete when a Terraform file was skipped.
+
 ### Fixed
 
 - `blast-radius` listed workloads that do not use the secret as `[high 0.90]`. An

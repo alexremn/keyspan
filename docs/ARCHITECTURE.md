@@ -17,6 +17,26 @@ Each stage is a package with one responsibility and a typed boundary:
   records — decoupled from storage. New surface = one new scanner, zero core
   changes. Ingesters turn gitleaks/trufflehog findings into graph entry points
   (the wedge).
+- **The Terraform scanner** (`internal/scan/terraform*.go`) parses `*.tf` with
+  `hashicorp/hcl` and evaluates nothing: a folder is a module, and a policy or a
+  task is linked to the secret its expression refers to in that folder, also
+  through locals; `for`, `for_each` and `dynamic` are read once for each value that
+  is written out. A policy counts when an `Allow` statement covers
+  `secretsmanager:GetSecretValue`; it is read from an `aws_iam_policy_document`,
+  `jsonencode` or JSON in a heredoc. The consumer is the role, user or group it is
+  attached to, else the policy itself, or the document when it is handed to a module
+  or an output. A statement with principals belongs to a resource's policy, and a
+  permissions boundary grants nothing, so neither counts. Both values of a condition
+  do. IAM conditions and `Deny` are not weighed against an `Allow`. The
+  parser recurses, and a stack overflow would end the process, so a file nested
+  over 200 levels, with over 2,000 operators or with brackets that do not match is
+  skipped before it is parsed. So is a file over 64 KB, and what a folder has
+  over 1 MB: a folder's files are in memory together, one folder at a time. A
+  scan stops at 50,000 readers. Following references has a budget, as locals can
+  name each other many times over: one for the scan, and one for each folder that
+  grows with its size. When both are used up, the folder's other readers are
+  ignored, and only names that are written out are known. Each of these limits
+  gives a warning.
 - **Code owners** (`scan.CodeOwners`) runs once per scanned root, after its
   scanners. It takes each consumer's files from the locations of its structural
   edges and adds an `owned_by` edge to every owner that the last matching
@@ -58,6 +78,7 @@ recomputes correlation over the current graph.
   | Kubernetes Secret | `k8s:<repo>/<namespace>/<name>` |
   | Kubernetes workload | `k8s:<repo>/<namespace>/<kind>/<name>#<container>` |
   | ExternalSecret | `k8s:<repo>/<namespace>/ExternalSecret/<name>` |
+  | Terraform secret, IAM reader or ECS container | `tf:<repo>/<folder>/<address>` |
   | Backend key | `store:<repo>/SecretStore/<namespace>/<store>/<key>` or `store:<repo>/<store kind>/<store>/<key>` |
   | Namespace owner | `ns:<namespace>` |
   | CODEOWNERS owner | `team:<owner>`, `user:<owner>` or `email:<owner>` |
@@ -71,7 +92,7 @@ recomputes correlation over the current graph.
   hidden file and line. Finding IDs, like fingerprints, differ per database;
   rescans of one database give the same ids.
 
-  In `<repo>`, `<environment>`, `<namespace>`, `<kind>`, `<name>`, `<container>`, `<store>` and
+  In `<repo>`, `<folder>`, `<environment>`, `<namespace>`, `<kind>`, `<name>`, `<container>`, `<store>` and
   `<store kind>`, `%`, `/` and `#` are written `%25`, `%2F` and `%23`, so a
   label such as `owner/repo` or an odd name in a manifest cannot make two keys
   equal; plain names are written as they are. A path that ends a key (`<path>`,
@@ -117,6 +138,10 @@ recomputes correlation over the current graph.
 | `fingerprint-match` | shared value-fingerprint | 0.95 | High |
 | `reference-chain` | ExternalSecret `syncs` → Secret ← workload `injects`/`mounts` | 0.90 | High |
 | `name-match` | names match under name-grade normalization | 0.55 | Low |
+
+`name-match` skips a finding named after its rule and a Terraform secret whose
+name is not known offline, which is called by its address: every module can have an
+`aws_secretsmanager_secret.this`.
 
 A value gets no fingerprint when it is a placeholder: empty, cut short (`...`),
 masked (`***`, `XXXX`), a template (`<password>`, `${VAR}`, `{{ ... }}`) or a
@@ -164,7 +189,8 @@ was detected as):
    `correlates` edges — a max-heap on the bottleneck confidence of the best path;
    keep nodes whose path bottleneck ≥ `--min-confidence`. A Kubernetes Secret can
    be built from several backend keys, and rotating one says nothing about the
-   others. So a path goes from a key to each Secret built from it, and then
+   others. A backend key is one that an ExternalSecret names or a Terraform
+   secret (`graph.IsBackendKey`). So a path goes from a key to each Secret built from it, and then
    enters no backend key again. It goes from a Secret to its keys only while it
    still means that Secret: it has taken no
    `reference-chain` edge, and no key of the Secret is the start, or linked to the
@@ -226,7 +252,7 @@ hint to delete the DB file (no silent migration).
 
 ```
 cmd/keyspan/              main + cobra wiring
-internal/scan/            scanners: findings, gha, k8s
+internal/scan/            scanners: findings, gha, k8s, terraform
 internal/scan/testdata/   fixtures for scan tests (gha/, gitleaks/, trufflehog/)
 internal/normalize/       identity + name-grade canonicalization, fingerprints
 internal/correlate/       rules + engine

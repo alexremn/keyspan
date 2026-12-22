@@ -8,14 +8,14 @@
 > If I rotate this credential, what breaks — and who owns it?
 
 keyspan is an open-source **secret blast-radius graph**. It reads repos, CI
-configs, and Kubernetes/ESO manifests, ingests secret-detection findings
-(gitleaks/trufflehog) as graph entry points, and answers that one question fast,
+configs, Kubernetes/ESO manifests and Terraform for AWS, ingests
+secret-detection findings (gitleaks/trufflehog) as graph entry points, and answers that one question fast,
 with a **confidence score** and **structured provenance** on every cross-surface
 edge.
 
 Detection tools stop at "a secret leaked here." keyspan starts there and builds
-the consumer map: which workflows reference it, which workloads mount it, who
-owns them.
+the consumer map: which workflows reference it, which workloads mount it, which
+IAM roles may read it, who owns them.
 
 ![keyspan ingesting a gitleaks report, scanning the example repo and answering blast-radius for DATABASE_PASSWORD](docs/demo.gif)
 
@@ -36,7 +36,7 @@ go build -o keyspan ./cmd/keyspan
 # 1. Ingest a gitleaks report as graph entry points
 ./keyspan ingest gitleaks examples/reports/gitleaks.json
 
-# 2. Scan the demo repo (GitHub Actions + Kubernetes/ESO surfaces)
+# 2. Scan the demo repo (GitHub Actions, Kubernetes/ESO, Terraform)
 ./keyspan scan examples/repo
 
 # 3. Correlate secrets across surfaces
@@ -52,7 +52,7 @@ Full walkthrough: [examples/README.md](examples/README.md).
 
 ```text
 DATABASE_PASSWORD
-  identity cluster: 4 correlated secrets
+  identity cluster: 5 correlated secrets
   ├─ gha:.github/workflows/ci.yml#build  [high 1.00]
   │    references — gha-reference — secrets.DATABASE_PASSWORD referenced in .github/workflows/ci.yml
   │    owners: @keyspan-demo/platform
@@ -63,6 +63,12 @@ DATABASE_PASSWORD
   │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
   │    linked by name-match (0.55): database-password (k8s repo/prod) ~ DATABASE_PASSWORD (gitleaks)
   │    detected_as — detected_as — gitleaks rule "generic-api-key"
+  ├─ infra/aws_iam_role.backup  [low 0.55]
+  │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
+  │    linked by reference-chain (0.90): database-password (k8s repo/prod) ~ prod/database/password (store repo)
+  │    linked by name-match (0.55): prod/database/password (store repo) ~ prod/database/password (terraform repo/infra)
+  │    references — references — aws_iam_role_policy.backup
+  │    owners: @keyspan-demo/platform
   ├─ prod/Deployment/api [api]  [low 0.55]
   │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
   │    mounts — mounts — volume.secret
@@ -99,6 +105,33 @@ CODEOWNERS gives the consumer's file, and the consumer's Kubernetes namespace.
 As on GitHub, the last matching rule wins and a rule without owners means no
 owner. CODEOWNERS is looked for in the scanned folder only, so scan the root of
 a repository. Findings from a report have no owners.
+
+In Terraform, keyspan finds AWS Secrets Manager secrets, the IAM roles, users and
+groups whose policies may read them, and the ECS containers that get them. It
+follows the references between the files of one folder and needs no AWS access. A
+secret is linked by name to the ExternalSecret key or workflow secret of the same
+name when its `name` is written out, or built from locals and variables with
+defaults; otherwise it is listed by its address, such as
+`aws_secretsmanager_secret.db`. A default counts even when a `.tfvars` file, an
+override file or the caller of a module can set another value, so check such a name.
+
+No reader in the list does not mean that nothing reads the secret. keyspan does not
+see:
+
+- grants through `*`, an ARN written as text, a `data` source or another module;
+- the secret's own resource policy, IAM Identity Center permission sets, and the log
+  options of an ECS container;
+- a policy or task made by `templatefile`, `file` or a function other than
+  `jsonencode`, `concat` and `flatten`, or by a template with `%{ if }`.
+
+A role can also be listed for a secret it cannot read. A `Deny` and the conditions of
+a policy are not weighed, both values of `a ? b : c` count, the instances of a
+`count` or `for_each` block count as one, the `if` of a `for` is ignored, and an
+entry of a local that is not written out, such as one of `merge`, counts as all of
+its entries.
+
+A file over 64 KB and what a folder has over 1 MB are skipped with a warning.
+Terraform written as JSON (`.tf.json`) is not read.
 
 To see every secret and pick one exactly, use `list`; its `id:` refs work
 anywhere a ref does:
@@ -173,7 +206,7 @@ gh attestation verify keyspan_<version>_linux_amd64.tar.gz \
 ## CLI
 
 ```text
-keyspan scan [--name NAME] <path...>   populate the graph from GHA + k8s surfaces; a rescan replaces the path's rows
+keyspan scan [--name NAME] <path...>   populate the graph from GHA, k8s and Terraform; a rescan replaces the path's rows
 keyspan ingest [--name NAME] gitleaks <report.json>
 keyspan ingest [--name NAME] trufflehog <report.json>
 keyspan forget <label...>              remove scanned folders or ingested reports, all or none
@@ -220,7 +253,8 @@ computed.
 The action scans your checkout under the repository's name
 (`github.repository`), then scans only the YAML files the pull request adds or
 changes to learn which secrets they use, and queries each by `id:` against the
-full graph, so links to files the pull request did not touch still count.
+full graph, so links to files the pull request did not touch still count. Changed
+Terraform files are part of the full scan only, and the report says so.
 
 The job needs `contents: read` and `pull-requests: write`. The action updates its
 own earlier comment and posts a new one only when the PR touches a secret. On a

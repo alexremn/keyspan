@@ -39,7 +39,17 @@
       }
     },
     {
-      "id": "0c61212e448260585f0d571a1b0b8a2c",
+      "id": "cb9409541ff91cf5b2fc9cee2d30d17c",
+      "type": "secret",
+      "name": "prod/database/password",
+      "attrs": {
+        "module": "infra",
+        "repo": "repo",
+        "surface": "terraform"
+      }
+    },
+    {
+      "id": "bfa162aef521077a17e898993b572143",
       "type": "secret",
       "name": "DATABASE_PASSWORD",
       "attrs": {
@@ -140,7 +150,7 @@
     },
     {
       "node": {
-        "id": "fad94fc26188cdf6d74499436618e143",
+        "id": "b05c30431153e8ef2b40e68363283a74",
         "type": "finding",
         "name": "generic-api-key",
         "attrs": {
@@ -170,9 +180,9 @@
           }
         },
         {
-          "id": "10e9b84ff42efdbdaa9dbedab7c697c9",
+          "id": "62c03ffc268ae08a548467886a8547db",
           "src": "365edb8eaf02861d4fc4d81ebb2d733e",
-          "dst": "0c61212e448260585f0d571a1b0b8a2c",
+          "dst": "bfa162aef521077a17e898993b572143",
           "type": "correlates",
           "direction": "undirected",
           "confidence": 0.55,
@@ -188,9 +198,9 @@
           }
         },
         {
-          "id": "7c09c12d60ea35170ab89d4da461f703",
-          "src": "fad94fc26188cdf6d74499436618e143",
-          "dst": "0c61212e448260585f0d571a1b0b8a2c",
+          "id": "11848db936cb89d120ed4fa447d37233",
+          "src": "b05c30431153e8ef2b40e68363283a74",
+          "dst": "bfa162aef521077a17e898993b572143",
           "type": "detected_as",
           "direction": "directed",
           "confidence": 1,
@@ -204,6 +214,102 @@
         }
       ],
       "owners": []
+    },
+    {
+      "node": {
+        "id": "b37588114c6f83e6c77eab8f125f8f45",
+        "type": "consumer",
+        "name": "infra/aws_iam_role.backup",
+        "attrs": {
+          "module": "infra",
+          "repo": "repo",
+          "surface": "terraform"
+        }
+      },
+      "confidence": 0.55,
+      "band": "low",
+      "chain": [
+        {
+          "id": "7eba2a0ae1008a88b2a46461109b1000",
+          "src": "365edb8eaf02861d4fc4d81ebb2d733e",
+          "dst": "775babeeb35a89a08ff14c530294527c",
+          "type": "correlates",
+          "direction": "undirected",
+          "confidence": 0.55,
+          "provenance": {
+            "rule_id": "name-match",
+            "evidence": [
+              "names match under name-grade normalization"
+            ],
+            "matched_tokens": [
+              "database-password",
+              "DATABASE_PASSWORD"
+            ]
+          }
+        },
+        {
+          "id": "f2a590267ffcdacfcd13cf3396e0162a",
+          "src": "c5ebaabbc43d9fc3a39c6bcf48f91d54",
+          "dst": "365edb8eaf02861d4fc4d81ebb2d733e",
+          "type": "correlates",
+          "direction": "undirected",
+          "confidence": 0.9,
+          "provenance": {
+            "rule_id": "reference-chain",
+            "evidence": [
+              "ExternalSecret syncs pivot k8s Secret consumed by a workload"
+            ],
+            "matched_tokens": [
+              "365edb8eaf02861d4fc4d81ebb2d733e"
+            ]
+          }
+        },
+        {
+          "id": "8df50231b8575783da2e140f3626f988",
+          "src": "c5ebaabbc43d9fc3a39c6bcf48f91d54",
+          "dst": "cb9409541ff91cf5b2fc9cee2d30d17c",
+          "type": "correlates",
+          "direction": "undirected",
+          "confidence": 0.55,
+          "provenance": {
+            "rule_id": "name-match",
+            "evidence": [
+              "names match under name-grade normalization"
+            ],
+            "matched_tokens": [
+              "prod/database/password",
+              "prod/database/password"
+            ]
+          }
+        },
+        {
+          "id": "365a677e472d34c791b9efc6174ec9b3",
+          "src": "b37588114c6f83e6c77eab8f125f8f45",
+          "dst": "cb9409541ff91cf5b2fc9cee2d30d17c",
+          "type": "references",
+          "direction": "directed",
+          "confidence": 1,
+          "provenance": {
+            "rule_id": "references",
+            "evidence": [
+              "aws_iam_role_policy.backup"
+            ],
+            "matched_tokens": [
+              "prod/database/password"
+            ]
+          }
+        }
+      ],
+      "owners": [
+        {
+          "id": "2229a83707af40f4b0c4acc144ed1531",
+          "type": "owner",
+          "name": "@keyspan-demo/platform",
+          "attrs": {
+            "kind": "team"
+          }
+        }
+      ]
     },
     {
       "node": {
