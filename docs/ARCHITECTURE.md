@@ -163,8 +163,9 @@ was detected as):
    `correlates` edges — a max-heap on the bottleneck confidence of the best path;
    keep nodes whose path bottleneck ≥ `--min-confidence`. A Kubernetes Secret can
    be built from several backend keys, and rotating one says nothing about the
-   others. So a path goes from a key to each Secret built from it, but from a
-   Secret to its keys only while it still means that Secret: it has taken no
+   others. So a path goes from a key to each Secret built from it, and then
+   enters no backend key again. It goes from a Secret to its keys only while it
+   still means that Secret: it has taken no
    `reference-chain` edge, and no key of the Secret is the start, or linked to the
    start by name or value, at least as strongly as the Secret is. Wherever a tie falls
    to the node id, a scanned secret ranks before a finding's, then the lower id
