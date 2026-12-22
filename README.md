@@ -167,7 +167,8 @@ Terraform written as JSON (`.tf.json`), `.tofu` files, and the folders `.terrafo
 
 A symbolic link to Terraform or to Kubernetes manifests is not followed. It gives a
 warning when it has the name of a file that would be read, or may lead to a folder. Of
-over 5,000 links the rest are ignored, with a warning.
+over 5,000 links the rest are ignored, with a warning. A link that spells a folder in
+another case, which works on macOS, gives none.
 
 To see every secret and pick one exactly, use `list`; its `id:` refs work
 anywhere a ref does:
