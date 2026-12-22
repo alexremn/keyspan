@@ -5,6 +5,7 @@ package scan
 import (
 	"context"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,10 +13,12 @@ import (
 
 // walkFiles calls read, in order, with the path of every regular file under root
 // whose relative path match accepts, and that path, which has slashes. It skips
-// .git and node_modules, and warns of what it cannot read and of links to folders,
-// which it does not follow.
+// .git and node_modules, and warns of what it cannot read and of links that may lead
+// to a folder, as it follows none.
 func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(rel string) bool, read func(path, rel string)) error {
-	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	isLink := map[string]bool{} // has the folders too, as false
+	var links []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		rel, relErr := filepath.Rel(root, path)
 		if relErr != nil {
 			rel = path
@@ -38,17 +41,19 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 			if path != root && (d.Name() == ".git" || d.Name() == "node_modules") {
 				return filepath.SkipDir
 			}
+			isLink[rel] = false
 			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			isLink[rel] = true
 		}
 		name := rel
 		if path == root { // the scan is of one file
 			name = d.Name()
 		}
 		if !match(name) {
-			if d.Type()&os.ModeSymlink != 0 && !isLeftOut(rel) {
-				if info, err := os.Stat(path); err == nil && info.IsDir() {
-					opts.warn(rel, "a link to a folder is not followed")
-				}
+			if isLink[rel] && !isLeftOut(rel) {
+				links = append(links, rel)
 			}
 			return nil
 		}
@@ -59,10 +64,51 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 		read(path, rel)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, rel := range links {
+		target, err := os.Readlink(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil || rel == "." || mayLeadToFolder(rel, target, isLink) {
+			opts.warn(rel, "a link that may lead to a folder is not followed")
+		}
+	}
+	return nil
 }
 
-// isLeftOut reports whether a link to a folder at rel needs no warning: nothing in
-// such a folder is read, or the scanner of workflows reads it and warns itself.
+// maxLinkPath bounds the work for a link, as the repository chooses where it leads.
+const maxLinkPath = 512
+
+// mayLeadToFolder reports whether the link at rel, whose text is target, may lead to
+// a folder, given the folders and links under the root. It never looks the target up:
+// that can be slow, and reach any place on the machine or its network.
+func mayLeadToFolder(rel, target string, isLink map[string]bool) bool {
+	target = filepath.ToSlash(target)
+	if strings.HasPrefix(target, "/") || filepath.VolumeName(target) != "" {
+		return true
+	}
+	if strings.Contains(strings.TrimLeft(target, "./"), "..") { // x/../y depends on where x leads
+		return true
+	}
+	to := path.Join(path.Dir(rel), target)
+	if to == ".." || strings.HasPrefix(to, "../") || len(to) > maxLinkPath {
+		return true
+	}
+	if to == rel {
+		return false
+	}
+	for i, c := range to {
+		if c == '/' && isLink[to[:i]] {
+			return true
+		}
+	}
+	_, ok := isLink[to]
+	return ok
+}
+
+// isLeftOut reports whether a link at rel gives no warning: folders with these names
+// are not read, .terraform is full of links that Terraform makes, and the scanner of
+// workflows warns itself.
 func isLeftOut(rel string) bool {
 	return rel == ".github" || rel == ghaWorkflowsRelpath ||
 		slices.ContainsFunc(strings.Split(rel, "/"), func(part string) bool {

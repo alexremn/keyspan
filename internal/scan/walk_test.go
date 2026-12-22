@@ -7,25 +7,36 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
-func TestScannersWarnOfALinkToAFolder(t *testing.T) {
-	const warning = ": a link to a folder is not followed"
+func TestScannersWarnOfALinkThatMayLeadToAFolder(t *testing.T) {
+	const warning = ": a link that may lead to a folder is not followed"
 	tests := []struct {
 		name, link, target string
 		want               []string
 	}{
 		{"folder outside", "modules/shared", "OUTSIDE", []string{"modules/shared" + warning}},
 		{"folder inside", "modules/shared", "../real", []string{"modules/shared" + warning}},
+		{"folder that comes later", "a", "real", []string{"a" + warning}},
+		{"root", "x/y", "..", []string{"x/y" + warning}},
+		{"link", "x", "other", []string{"x" + warning}},
+		{"file through a link", "x", "other/notes.txt", []string{"x" + warning}},
+		{"file after a step back", "x", "other/../real/notes.txt", []string{"x" + warning}},
+		// Not looked up, so that a warning does not tell what exists outside.
+		{"nothing outside, by its full path", "x", "/nowhere/x", []string{"x" + warning}},
+		{"nothing outside", "x", "../nowhere", []string{"x" + warning}},
+		{"very long path", "x", strings.Repeat("d/", 300) + "d", []string{"x" + warning}},
 		{"file that is not scanned", "notes", "real/notes.txt", nil},
 		{"nothing", "gone", "nowhere", nil},
 		{"itself", "loop", "loop", nil},
-		// What is in these is never read, or read by the scanner of workflows.
 		{"plugin cache of Terraform", ".terraform/providers/x/linux_amd64", "OUTSIDE", nil},
 		{"folder for the data of Terraform", "infra/.terraform", "OUTSIDE", nil},
 		{"packages", "app/node_modules", "OUTSIDE", nil},
 		{"folder of git", ".git", "OUTSIDE", nil},
+		{"folder in the folder of GitHub", ".github/actions", "../real", []string{".github/actions" + warning}},
+		{"folder of GitHub that is not at the root", "sub/.github", "../real", []string{"sub/.github" + warning}},
 		{"folder of GitHub", ".github", "real", nil},
 		{"workflows", ".github/workflows", "../real", nil},
 	}
@@ -49,8 +60,10 @@ func TestScannersWarnOfALinkToAFolder(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(root, "real", "notes.txt"), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(target, link); err != nil {
-					t.Fatal(err)
+				for l, to := range map[string]string{link: target, filepath.Join(root, "other"): "real/notes.txt"} {
+					if err := os.Symlink(to, l); err != nil {
+						t.Fatal(err)
+					}
 				}
 				var warnings []string
 				s := newScanner(ScanOptions{Repo: "r", Warn: func(file, reason string) { warnings = append(warnings, file+": "+reason) }})
