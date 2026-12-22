@@ -221,6 +221,7 @@ type reach struct {
 	bottleneck float64
 	via        Edge
 	prev       *reach
+	links      int // how many edges the path has
 }
 
 // wider reports whether r is a better way than o to reach id: a higher
@@ -270,7 +271,7 @@ func (g *Graph) widestPaths(startID string, minConfidence float64, follow func(p
 
 		for _, e := range g.correlateNeighbors(cur.at.id) {
 			next, ok := follow(cur.at, e)
-			cand := &reach{bottleneck: minF(here.bottleneck, e.Confidence), via: e, prev: here}
+			cand := &reach{bottleneck: minF(here.bottleneck, e.Confidence), via: e, prev: here, links: here.links + 1}
 			if !ok || isDone(next) || cand.bottleneck < minConfidence {
 				continue
 			}
@@ -389,8 +390,8 @@ func beats(conf float64, r *reach, e Edge, kept *ConsumerHit) bool {
 	if e.Confidence != last.Confidence {
 		return e.Confidence > last.Confidence
 	}
-	if links := len(r.path()); links != len(kept.Chain)-1 {
-		return links < len(kept.Chain)-1
+	if r.links != len(kept.Chain)-1 {
+		return r.links < len(kept.Chain)-1
 	}
 	if e.Dst != last.Dst {
 		return e.Dst < last.Dst

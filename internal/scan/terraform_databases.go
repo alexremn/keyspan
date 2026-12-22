@@ -33,7 +33,7 @@ func (m *tfModule) passwordsIn(e hclsyntax.Expression) map[string]bool {
 	if r := e.Range(); !m.spend(tfStepCost + r.End.Byte - r.Start.Byte) {
 		return nil
 	}
-	p := tfPasswords{found: map[string]bool{}, seen: map[tfPlace]bool{}, items: map[*hclsyntax.AnonSymbolExpr]hclsyntax.Expression{}}
+	p := tfPasswords{m: m, found: map[string]bool{}, seen: map[tfPlace]bool{}, items: map[*hclsyntax.AnonSymbolExpr]hclsyntax.Expression{}}
 	p.read(e, tfWhole, nil)
 	return p.found
 }
@@ -69,6 +69,7 @@ func (taken tfTaken) from(steps hcl.Traversal) tfTaken {
 // tfPasswords finds the passwords in one expression. It reads a part of it at most
 // once for each kind of tfTaken, however often loops refer to it.
 type tfPasswords struct {
+	m     *tfModule       // whose limit the search counts towards
 	found map[string]bool // the addresses of the resources
 	seen  map[tfPlace]bool
 	items map[*hclsyntax.AnonSymbolExpr]hclsyntax.Expression // what a splat goes over
@@ -85,9 +86,15 @@ type tfLoop struct {
 	outer *tfLoop
 }
 
+// What the search counts as: a part that is read, and a loop around a variable.
+const (
+	tfPartCost = 32
+	tfLoopCost = 1
+)
+
 // read looks for passwords in e, from whose value taken is taken.
 func (p tfPasswords) read(e hclsyntax.Expression, taken tfTaken, in *tfLoop) {
-	if p.seen[tfPlace{e, taken}] {
+	if p.seen[tfPlace{e, taken}] || !p.m.spend(tfPartCost) {
 		return
 	}
 	p.seen[tfPlace{e, taken}] = true
@@ -95,6 +102,9 @@ func (p tfPasswords) read(e hclsyntax.Expression, taken tfTaken, in *tfLoop) {
 	case *hclsyntax.ScopeTraversalExpr:
 		root := e.Traversal.RootName()
 		for l := in; l != nil; l = l.outer {
+			if !p.m.spend(tfLoopCost) {
+				return
+			}
 			if root == l.ValVar {
 				p.read(l.CollExpr, taken.from(e.Traversal[1:]), l.outer)
 				return

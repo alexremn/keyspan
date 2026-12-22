@@ -4,7 +4,9 @@
 package graph
 
 import (
+	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -836,5 +838,39 @@ func TestASecretLeadsToItsKeyInAnotherRepo(t *testing.T) {
 	}
 	if _, ok := hits[useOwn.ID]; ok {
 		t.Error("the search went from a namesake of the key up to that Secret's own key")
+	}
+}
+
+func TestManyEquallySureWaysOverALongPathStayCheap(t *testing.T) {
+	g := New()
+	last := brSecret("s0", "")
+	g.AddNode(last)
+	for i := 1; i < 1000; i++ {
+		s := brSecret(fmt.Sprintf("s%d", i), "")
+		g.AddNode(s)
+		g.AddEdge(brCorrelate(last, s, 0.55))
+		last = s
+	}
+	for i := range 2000 {
+		s := brSecret(fmt.Sprintf("m%d", i), "")
+		g.AddNode(s)
+		g.AddEdge(brCorrelate(last, s, 0.55))
+		for j := range 10 {
+			c := brConsumer(fmt.Sprintf("c%d", j))
+			g.AddNode(c)
+			g.AddEdge(brStructural(c, s, EdgeReferences))
+		}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	r := g.BlastRadius(NodeID(NodeSecret, "s0"), 0.5)
+
+	runtime.ReadMemStats(&after)
+	if len(r.Consumers) != 10 {
+		t.Errorf("consumers = %d, want 10", len(r.Consumers))
+	}
+	if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 500 {
+		t.Errorf("allocated %d MB", used)
 	}
 }
