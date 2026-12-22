@@ -148,9 +148,10 @@ it: `secret:app-*` is listed as `app`, even if it is meant for `app-one` and `ap
 
 A policy that is only a permissions boundary is not listed, as it grants nothing. It is
 listed when anything else in the scanned folder refers to it, when it is an output of a
-module that nothing there calls, or when a file was skipped, as it may be attached there.
-An attachment that keyspan cannot see does not count: one in `.tf.json`, or in other
-code that has the ARN or the name of the policy as text. An output of the scanned root,
+module that nothing there calls, or when a file or folder was skipped with a warning, as
+it may be attached there. An attachment that keyspan cannot see does not count: one in
+`.tf.json`, in a folder that is a symbolic link, or in other code that has the ARN or
+the name of the policy as text. An output of the scanned root,
 or an argument of a module from elsewhere, counts as a boundary when its name says so.
 
 A role can also be listed for a secret it cannot read. A module that is called from

@@ -207,7 +207,8 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 	// What the expression that is followed now has, however many references it holds.
 	var passwords func() map[string]bool
 	var names func() []string
-	var whole map[string]bool // the folders of modules that it refers to without an output
+	var whole map[string]bool     // the folders of modules that it refers to without an output
+	named := map[hcl.Range]bool{} // see namedIn
 	m.follow(expr, func(e hclsyntax.Expression) {
 		passwords = sync.OnceValue(func() map[string]bool { return m.passwordsIn(e) })
 		names = sync.OnceValue(func() []string { return m.namesIn(e) })
@@ -215,6 +216,9 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 		_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics {
 			if t, ok := n.(*hclsyntax.TemplateExpr); ok { // any string in quotes is one
 				secrets = m.addNamed(secrets, secretInARN(m.partText(t)))
+			}
+			if r, ok := namedIn(n); ok && m.onlyTexts {
+				named[r] = true
 			}
 			return nil
 		})
@@ -238,7 +242,7 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 			}
 		}
 		if a := blockAddress(t, tfPolicy); a != "" {
-			if !m.onlyTexts || !isNamed(t) {
+			if !m.onlyTexts || !isNamed(t[2:]) && !named[t.SourceRange()] {
 				addPolicy(tfPort{folder: m.dir, name: a})
 			}
 			return nil

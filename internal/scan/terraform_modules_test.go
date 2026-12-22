@@ -130,6 +130,20 @@ func TestTerraformFollowsSecretsThroughModules(t *testing.T) {
 	}
 }
 
+func TestTerraformReadsAModuleInALocalAfterItIsNamedWithoutAnOutput(t *testing.T) {
+	files := map[string]string{
+		"main.tf":     tfCall("s", "./s", "count = 1") + "locals {\n  x = [for v in module.s : v.arn]\n}\n" + tfCall("app", "./app", "arn = [length(module.s), local.x]"),
+		"s/main.tf":   tfCreator,
+		"app/main.tf": tfReader,
+	}
+
+	_, links, _ := tfScan(t, files)
+
+	if !slices.Equal(links, []string{"app/aws_iam_role.app references prod/db"}) {
+		t.Errorf("links = %q, want the role", links)
+	}
+}
+
 func TestTerraformLoopsOverWhatAModuleHandsOver(t *testing.T) {
 	// arn is the name of an attribute and, in the second module, of another entry.
 	const entries = "{ db = { arn = aws_secretsmanager_secret.db.arn } }"

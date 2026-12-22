@@ -289,10 +289,36 @@ func (u *tfPolicyUses) grantText(m *tfModule, expr hclsyntax.Expression) {
 	m.onlyTexts = false
 }
 
-// isNamed reports whether t is the ARN, ID or name of a block, and not all of it.
-func isNamed(t hcl.Traversal) bool {
-	attr, ok := t[len(t)-1].(hcl.TraverseAttr)
-	return ok && len(t) > 2 && slices.Contains([]string{"arn", "id", "name"}, attr.Name)
+// isNamed reports whether steps, which follow a policy, lead to its ARN, ID or name.
+func isNamed(steps hcl.Traversal) bool {
+	for _, step := range steps {
+		if attr, ok := step.(hcl.TraverseAttr); ok {
+			return slices.Contains([]string{"arn", "id", "name"}, attr.Name)
+		}
+	}
+	return false
+}
+
+// namedIn returns where the block is named whose ARN, ID or name n reads, as in
+// x[*].arn and x[each.key].arn. The variable in those is only x.
+func namedIn(n hclsyntax.Node) (hcl.Range, bool) {
+	var block hclsyntax.Expression
+	var steps hcl.Traversal
+	switch n := n.(type) {
+	case *hclsyntax.SplatExpr:
+		if each, ok := n.Each.(*hclsyntax.RelativeTraversalExpr); ok {
+			block, steps = n.Source, each.Traversal
+		}
+	case *hclsyntax.RelativeTraversalExpr:
+		if index, ok := n.Source.(*hclsyntax.IndexExpr); ok {
+			block, steps = index.Collection, n.Traversal
+		}
+	}
+	t, ok := block.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || !isNamed(steps) {
+		return hcl.Range{}, false
+	}
+	return t.Traversal.SourceRange(), true
 }
 
 func (u *tfPolicyUses) limit(m *tfModule, expr hclsyntax.Expression) {
