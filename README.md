@@ -1,7 +1,6 @@
 # keyspan
 
 [![release](https://img.shields.io/github/v/release/alexremn/keyspan?sort=semver&color=blue)](https://github.com/alexremn/keyspan/releases)
-[![CI](https://github.com/alexremn/keyspan/actions/workflows/ci.yml/badge.svg)](https://github.com/alexremn/keyspan/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/alexremn/keyspan.svg)](https://pkg.go.dev/github.com/alexremn/keyspan)
 [![License](https://img.shields.io/github/license/alexremn/keyspan)](LICENSE)
 
