@@ -34,3 +34,32 @@ module "job" {
   secret_arn = aws_secretsmanager_secret.creds.arn
   password   = "AKIAIOSFODNN7EXAMPLE"
 }
+
+resource "aws_db_instance" "own" {
+  password = "AKIAIOSFODNN7EXAMPLE"
+}
+
+resource "aws_db_instance" "managed" {
+  username                    = "AKIAIOSFODNN7EXAMPLE"
+  manage_master_user_password = true
+}
+
+resource "aws_iam_role_policy" "every" {
+  role = aws_iam_role.every.id
+  policy = jsonencode({
+    Statement = [{ Sid = "AKIAIOSFODNN7EXAMPLE", Effect = "Allow", Action = "secretsmanager:*", Resource = "*" }]
+  })
+}
+
+resource "aws_secretsmanager_secret_policy" "creds" {
+  secret_arn = aws_secretsmanager_secret.creds.arn
+  policy = jsonencode({
+    Statement = [{
+      Sid       = "AKIAIOSFODNN7EXAMPLE"
+      Effect    = "Allow"
+      Principal = { AWS = [aws_iam_user.named.arn, "AKIAIOSFODNN7EXAMPLE"] }
+      Action    = "secretsmanager:GetSecretValue"
+      Resource  = "*"
+    }]
+  })
+}

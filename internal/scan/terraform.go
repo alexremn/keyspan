@@ -532,8 +532,11 @@ func (m *tfModule) secretNodes(out *tfOutput) {
 // isSet reports whether a flag can be true: it is there, and not written as false or
 // null.
 func isSet(flag hclsyntax.Expression) bool {
+	if flag == nil {
+		return false
+	}
 	l, ok := unwrap(flag).(*hclsyntax.LiteralValueExpr)
-	return flag != nil && !(ok && (l.Val.IsNull() || l.Val.RawEquals(cty.False)))
+	return !ok || !l.Val.IsNull() && !l.Val.RawEquals(cty.False)
 }
 
 // tasks links each container of an ECS task to the secrets it gets, and reports

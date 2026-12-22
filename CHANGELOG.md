@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+After you upgrade, scan again. The database does not need to be recreated.
+
+### Added
+
+- `scan` finds the password that RDS keeps in Secrets Manager for a database with
+  `manage_master_user_password`, and the roles and ECS containers that read it.
+- `blast-radius` lists the roles, users and groups whose policy lets them read every
+  secret (`*`), for each Terraform secret of the scan. They are `[low 0.55]`, as
+  Terraform does not show which account a role or a secret is in. Administrators
+  (`Action: "*"`) are not listed.
+- The roles and users that a secret's own policy names are listed as its readers.
+
+### Changed
+
+- The confidence of a consumer is the lowest of its links, its own included.
+
+### Fixed
+
+- An ECS task whose `container_definitions` are in `nonsensitive(...)` or
+  `sensitive(...)` had no containers.
+
 ## [1.6.1] - 2026-12-22
 
 ### Fixed
