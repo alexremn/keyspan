@@ -33,11 +33,18 @@ repositories.
 - `ingest --name` gives a report a name that outlives its path, and `forget`
   removes a source, so the findings of old reports stop adding up.
 
+## v1.5 — Terraform
+
+- `scan` reads AWS Secrets Manager secrets from Terraform, and shows the IAM
+  roles, users and groups that may read them and the ECS containers that get
+  them, linked by name to ExternalSecret keys. No AWS access is needed.
+
 ## Next — close the cloud gap
 
-- **AWS IAM + Secrets Manager scanner** (the long pole): join an ESO
-  `remoteRef` backend key to the real AWS secret; **AKIA** access-key-ID and ARN
-  identity joins.
+- **Terraform across modules**: `data` sources, module outputs, ARNs written as
+  text and the resource policy of a secret.
+- **AWS IAM + Secrets Manager scanner** (the long pole): read the live account;
+  **AKIA** access-key-ID and ARN identity joins.
 - **GitLab CI** scanner (`.gitlab-ci.yml` variables/`secrets:`).
 - **SealedSecret**: a presence node only — keyspan can't decrypt it, so it adds
   no value edges, but it stops being invisible.

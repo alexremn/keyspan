@@ -1,5 +1,5 @@
 DATABASE_PASSWORD
-  identity cluster: 4 correlated secrets
+  identity cluster: 5 correlated secrets
   ├─ gha:.github/workflows/ci.yml#build  [high 1.00]
   │    references — gha-reference — secrets.DATABASE_PASSWORD referenced in .github/workflows/ci.yml
   │    owners: @keyspan-demo/platform
@@ -10,6 +10,12 @@ DATABASE_PASSWORD
   │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
   │    linked by name-match (0.55): database-password (k8s repo/prod) ~ DATABASE_PASSWORD (gitleaks)
   │    detected_as — detected_as — gitleaks rule "generic-api-key"
+  ├─ infra/aws_iam_role.backup  [low 0.55]
+  │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
+  │    linked by reference-chain (0.90): database-password (k8s repo/prod) ~ prod/database/password (store repo)
+  │    linked by name-match (0.55): prod/database/password (store repo) ~ prod/database/password (terraform repo/infra)
+  │    references — references — aws_iam_role_policy.backup
+  │    owners: @keyspan-demo/platform
   ├─ prod/Deployment/api [api]  [low 0.55]
   │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
   │    mounts — mounts — volume.secret
