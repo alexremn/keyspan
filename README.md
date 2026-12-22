@@ -161,10 +161,12 @@ instances of a `count` or `for_each` block count as one, the `if` of a `for` is
 ignored, and an entry of a value that is not written out in the same folder, such as
 one of `merge` or in a loop over a variable, counts as all of its entries.
 
-A file over 64 KB and what a folder has over 1 MB are skipped with a warning. So is a
-symbolic link, to a file or to a folder, here and for Kubernetes manifests.
+A file over 64 KB and what a folder has over 1 MB are skipped with a warning.
 Terraform written as JSON (`.tf.json`), `.tofu` files, and the folders `.terraform`,
 `.git` and `node_modules` are not read.
+
+A symbolic link to Terraform or to Kubernetes manifests is not followed. It gives a
+warning when it has the name of a file that would be read, or may lead to a folder.
 
 To see every secret and pick one exactly, use `list`; its `id:` refs work
 anywhere a ref does:

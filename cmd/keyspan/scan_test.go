@@ -249,19 +249,19 @@ func TestScanCommandSkipsSymlinksAndKeepsScanning(t *testing.T) {
 	}
 }
 
-func TestScanCommandWarnsOnceOfALinkToAFolder(t *testing.T) {
+func TestScanCommandWarnsOnceOfALinkThatMayLeadToAFolder(t *testing.T) {
 	repo := writeScanFixtureRepo(t)
 	if err := os.Symlink(t.TempDir(), filepath.Join(repo, "shared")); err != nil {
 		t.Fatal(err)
 	}
-	rootLink := filepath.Join(t.TempDir(), "repo")
-	if err := os.Symlink(repo, rootLink); err != nil {
+	rootLink := filepath.Join(filepath.Dir(repo), "link")
+	if err := os.Symlink(filepath.Base(repo), rootLink); err != nil {
 		t.Fatal(err)
 	}
 	for root, file := range map[string]string{repo: "shared", rootLink: "."} {
 		_, _, stderr := runScanCmd(t, root)
 
-		if want := `keyspan: warning: "` + file + `": a link to a folder is not followed` + "\n"; stderr != want {
+		if want := `keyspan: warning: "` + file + `": a link that may lead to a folder is not followed` + "\n"; stderr != want {
 			t.Errorf("stderr = %q, want %q", stderr, want)
 		}
 	}
