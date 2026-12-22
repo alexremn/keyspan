@@ -43,4 +43,3 @@ spec:
     - secretKey: password
       remoteRef:
         key: prod/database/password
-# live test
