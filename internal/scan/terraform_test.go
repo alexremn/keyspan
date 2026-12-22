@@ -105,6 +105,7 @@ func TestTerraformSecrets(t *testing.T) {
 		{"password that RDS may manage", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= var.managed", 1)}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
 		{"password that RDS does not manage", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= false", 1)}, nil},
 		{"password that RDS does not manage, by a text", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", `= "false"`, 1)}, nil},
+		{"password that RDS does not manage, by the text of a number", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", `= "0"`, 1)}, nil},
 		{"password that RDS does not manage, by a local", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= local.managed", 1) + "locals {\n  managed = local.no\n  no = false\n}\n"}, nil},
 		{"password that RDS manages, by a local", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= local.managed", 1) + "locals {\n  managed = true\n}\n"}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
 		{"password that RDS manages when a local of a variable says so", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= local.managed", 1) + "locals {\n  managed = var.managed\n}\nvariable \"managed\" {\n  default = false\n}\n"}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
@@ -746,6 +747,23 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 	for i := range 5000 {
 		manyAttributes = append(manyAttributes, fmt.Sprintf("  a%d = 1\n", i))
 	}
+	manyLists := map[string]string{}
+	var listed, extra, locals strings.Builder
+	for i := range 200 {
+		manyLists[fmt.Sprintf("n%d/a.tf", i)] = "#"
+		manyLists["calls.tf"] += fmt.Sprintf("module \"m%d\" {\n  source = \"./n%d\"\n}\n", i, i)
+		fmt.Fprintf(&listed, "module.m%d,", i)
+		fmt.Fprintf(&locals, "local.l%d,", i)
+	}
+	for i := range 330 {
+		fmt.Fprintf(&extra, "x.a%d,", i)
+	}
+	for i := range 200 {
+		manyLists[fmt.Sprintf("l%d.tf", i)] = fmt.Sprintf("locals {\n  l%d = [%s%s]\n}\n", i, listed.String(), extra.String())
+	}
+	for i := range 6 {
+		manyLists[fmt.Sprintf("p%d.tf", i)] = fmt.Sprintf("resource \"aws_iam_role_policy\" \"p%d\" {\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = f([%s]) }] })\n}\n", i, locals.String())
+	}
 	// everyKind reads loop four times: each attribute asks something else of its items.
 	everyKind := func(loop string) map[string]string {
 		return map[string]string{
@@ -802,6 +820,7 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 		{"one module many times beside many names", map[string]string{"l.tf": oneModule, "calls.tf": calls, "f0/a.tf": "#", "d.tf": document("f(local.x)")}, true},
 		{"one module many times beside many names, read many times", map[string]string{"l.tf": oneModule, "calls.tf": calls, "f0/a.tf": "#", "d.tf": document(strings.Repeat("f(local.x),", 5000))}, false},
 		{"many lists of the same modules beside many names", lists, false},
+		{"many lists of modules in many folders beside many names", manyLists, false},
 		{"a long path into a database", map[string]string{
 			"r.tf": tfDatabase,
 			"l.tf": "locals {\n  x = [aws_db_instance.main, q" + strings.Repeat("[(0)].a", 9000) + "]\n}\n",

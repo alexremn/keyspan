@@ -66,7 +66,13 @@ func (s *terraformScanner) Name() string { return tfSurface }
 
 func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
 	folders := map[string][]tfFile{}
-	err := walkFiles(ctx, root, s.opts, isTerraformPath, func(p, rel string) {
+	policies := newTFPolicyUses()
+	walk := s.opts
+	walk.Warn = func(file, reason string) { // a policy can be attached in what is skipped
+		policies.partial = true
+		s.opts.warn(file, reason)
+	}
+	err := walkFiles(ctx, root, walk, isTerraformPath, func(p, rel string) {
 		folders[path.Dir(rel)] = append(folders[path.Dir(rel)], tfFile{p, rel})
 	})
 	if err != nil {
@@ -81,7 +87,7 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 	work := maxTerraformWork
 	const tooMuchWork = "too many references between locals and policies in this folder; the rest are ignored"
 
-	flows := &tfFlows{into: map[tfPort][]tfFlow{}, called: map[tfPort]bool{}, found: map[tfPort][]graph.Node{}, policies: newTFPolicyUses()}
+	flows := &tfFlows{into: map[tfPort][]tfFlow{}, called: map[tfPort]bool{}, found: map[tfPort][]graph.Node{}, policies: policies}
 	secrets := map[string]map[string][]graph.Node{} // tfModule.secretOf of each folder
 	cut := map[string]bool{}                        // the folders that ran out of work
 	full := false

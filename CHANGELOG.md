@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A policy that is a permissions boundary was left out, although the README says it is
+  listed, when the file that may attach it is a symbolic link or is in a folder that
+  cannot be read.
+- A permissions boundary with `count` or `for_each` was listed as a reader when only its
+  ARN went into the text of another policy, as in `templatefile` with
+  `one(aws_iam_policy.p[*].arn)`.
+
 ## [1.7.2] - 2026-12-22
 
 ### Fixed
