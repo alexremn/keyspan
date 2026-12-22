@@ -685,15 +685,19 @@ func TestAKeyDoesNotReachItsSiblingByName(t *testing.T) {
 	// Arrange: Secret whole is built from keys other and sibling, and sibling has
 	// its name. Secret second is built from sibling only.
 	other, sibling, namesake := brKey("other"), brKey("sibling"), brKey("namesake")
+	terraform := brKey("terraform")
+	terraform.Attrs["surface"] = "terraform"
+	useTerraform := brConsumer("use-terraform")
 	whole, second, third := brSecret("whole", ""), brSecret("second", ""), brSecret("third", "")
 	useSecond, useNamesake := brConsumer("use-second"), brConsumer("use-namesake")
 	for name, named := range map[string][]Edge{
-		"linked directly":        {brCorrelate(whole, sibling, ConfNameMatch), brCorrelate(whole, namesake, ConfNameMatch)},
-		"through another secret": {brCorrelate(third, whole, ConfNameMatch), brCorrelate(third, sibling, ConfNameMatch), brCorrelate(third, namesake, ConfNameMatch)},
+		"linked directly":        {brCorrelate(whole, sibling, ConfNameMatch), brCorrelate(whole, namesake, ConfNameMatch), brCorrelate(whole, terraform, ConfNameMatch)},
+		"through another secret": {brCorrelate(third, whole, ConfNameMatch), brCorrelate(third, sibling, ConfNameMatch), brCorrelate(third, namesake, ConfNameMatch), brCorrelate(third, terraform, ConfNameMatch)},
 	} {
-		g := brGraph([]Node{other, sibling, namesake, whole, second, third, useSecond, useNamesake}, append([]Edge{
+		g := brGraph([]Node{other, sibling, namesake, whole, second, third, useSecond, useNamesake, terraform, useTerraform}, append([]Edge{
 			brChain(other, whole), brChain(sibling, whole), brChain(sibling, second),
 			brStructural(useSecond, second, EdgeInjects), brStructural(useNamesake, namesake, EdgeReferences),
+			brStructural(useTerraform, terraform, EdgeReferences),
 		}, named...))
 		for _, tt := range []struct {
 			start                    Node
@@ -708,8 +712,10 @@ func TestAKeyDoesNotReachItsSiblingByName(t *testing.T) {
 				if got := hits[useSecond.ID].Confidence; got != tt.wantSecond {
 					t.Errorf("use-second confidence = %v, want %v", got, tt.wantSecond)
 				}
-				if got := hits[useNamesake.ID].Confidence; got != tt.wantNamesake {
-					t.Errorf("use-namesake confidence = %v, want %v", got, tt.wantNamesake)
+				for _, use := range []Node{useNamesake, useTerraform} {
+					if got := hits[use.ID].Confidence; got != tt.wantNamesake {
+						t.Errorf("%s confidence = %v, want %v", use.Name, got, tt.wantNamesake)
+					}
 				}
 			})
 		}

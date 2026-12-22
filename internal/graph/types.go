@@ -70,6 +70,12 @@ const (
 // (name_source set). Its ID derives from the per-DB salt, so it differs per DB.
 func FromFinding(n Node) bool { return n.Attrs["name_source"] != "" }
 
+// IsBackendKey reports whether n is a key in a secret store, as an ExternalSecret
+// or Terraform names it, rather than a secret built from one.
+func IsBackendKey(n Node) bool {
+	return n.Attrs["surface"] == "store" || n.Attrs["surface"] == "terraform"
+}
+
 // RanksBefore orders two nodes wherever a tie would fall to the lower ID: a
 // scanned secret before a finding's, then the lower ID, so a choice between
 // scanned secrets never depends on a finding's salted ID.

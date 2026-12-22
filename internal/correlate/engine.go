@@ -75,7 +75,7 @@ func linkToLowest(group []graph.Node, link func(hub, member graph.Node) graph.Ed
 // would have the ID of their reference-chain edge and be dropped, so answers would
 // change with the IDs, which depend on the repo's name.
 func isBetterHub(a, b graph.Node) bool {
-	aKey, bKey := a.Attrs["surface"] == "store", b.Attrs["surface"] == "store"
+	aKey, bKey := graph.IsBackendKey(a), graph.IsBackendKey(b)
 	if aKey != bKey && !graph.FromFinding(a) && !graph.FromFinding(b) {
 		return bKey
 	}

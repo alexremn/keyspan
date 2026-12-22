@@ -630,3 +630,48 @@ func TestAnswersDoNotDependOnTheRepoName(t *testing.T) {
 		})
 	}
 }
+
+func TestTerraformReadersOfABackendKey(t *testing.T) {
+	// Arrange: ExternalSecret db is built from keys db and other. Terraform has a
+	// secret for each, and a role that reads each.
+	secret := func(address, name string) string {
+		return "resource \"aws_secretsmanager_secret\" \"" + address + "\" {\n  name = \"" + name + "\"\n}\n" +
+			"resource \"aws_iam_role_policy\" \"" + address + "\" {\n  role = aws_iam_role." + address + ".id\n" +
+			"  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:GetSecretValue\", Resource = aws_secretsmanager_secret." + address + ".arn }] })\n}\n"
+	}
+	db := scopeDB(t, scopeRepo(t, "app", map[string]string{
+		"infra/main.tf": secret("this", "db") + secret("that", "other") + "resource \"aws_secretsmanager_secret\" \"later\" {}\n",
+		"k8s/all.yaml": "kind: ExternalSecret\nmetadata: {name: db, namespace: prod}\n" +
+			"spec: {secretStoreRef: {name: aws}, data: [{remoteRef: {key: db}}, {remoteRef: {key: other}}]}\n---\n" +
+			"kind: Deployment\nmetadata: {name: web, namespace: prod}\n" +
+			"spec: {template: {spec: {containers: [{name: app, envFrom: [{secretRef: {name: db}}]}]}}}\n",
+	}))
+	const web, this, that = "prod/Deployment/web [app]", "infra/aws_iam_role.this", "infra/aws_iam_role.that"
+	for _, start := range []struct {
+		surface, name string
+		want          map[string]float64
+	}{
+		{"store", "db", map[string]float64{web: 0.90, this: 0.55}},
+		{"store", "other", map[string]float64{web: 0.90, that: 0.55}},
+		{"terraform", "db", map[string]float64{web: 0.55, this: 1}},
+		{"terraform", "other", map[string]float64{web: 0.55, that: 1}},
+		{"terraform", "aws_secretsmanager_secret.later", map[string]float64{}},
+		{"k8s", "db", map[string]float64{web: 1, this: 0.55, that: 0.55}},
+	} {
+		t.Run(start.surface+" "+start.name, func(t *testing.T) {
+			// Act
+			id := scopeSecretID(t, db, start.name, func(it scopeItem) bool { return it.Surface == start.surface })
+			got := map[string]float64{}
+			for _, c := range scopeConsumers(t, db, id, "0") {
+				if !strings.Contains(c.Node.Name, "ExternalSecret") {
+					got[c.Node.Name] = c.Confidence
+				}
+			}
+
+			// Assert
+			if !maps.Equal(got, start.want) {
+				t.Errorf("consumers = %v, want %v", got, start.want)
+			}
+		})
+	}
+}

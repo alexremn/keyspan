@@ -21,7 +21,7 @@ const scanKeyPrefix = "scan:"
 func newScanCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scan <path...>",
-		Short: "Populate the graph from GitHub Actions and Kubernetes/ESO surfaces",
+		Short: "Populate the graph from GitHub Actions, Kubernetes/ESO and Terraform surfaces",
 		Long: `scan walks each <path> with every registered scanner and replaces what an
 earlier scan of that path stored, so rows for deleted files go away. Each path is
 stored under a name: its folder's base name, or --name. Two folders cannot share
@@ -31,6 +31,7 @@ which moves the name to this folder and deletes what the other folder stored.
 Scanners run on each path:
   - GitHub Actions: discovers secrets.* references and env: indirections in .github/workflows/*.yml
   - Kubernetes/ESO: discovers injects/mounts/pulls edges and ExternalSecret pivots in k8s manifests
+  - Terraform: discovers AWS Secrets Manager secrets in *.tf, and the IAM roles, users, groups and ECS tasks that read them
 
 What they find is linked to its owners in <path>'s CODEOWNERS, so scan the root of a repository.
 
