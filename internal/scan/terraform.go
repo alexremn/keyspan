@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package scan
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+
+	"github.com/alexremn/keyspan/internal/graph"
+)
+
+const (
+	tfSurface = "terraform"
+	tfSecret  = "aws_secretsmanager_secret"
+	tfVersion = "aws_secretsmanager_secret_version"
+	tfRole    = "aws_iam_role"
+	tfPolicy  = "aws_iam_policy"
+	tfTask    = "aws_ecs_task_definition"
+	tfDoc     = "data.aws_iam_policy_document"
+)
+
+// Limits on untrusted Terraform.
+const (
+	// maxTerraformSize bounds a file, and maxModuleSize the files of a folder, which
+	// are in memory together and take over 200 times their size there.
+	maxTerraformSize = 64 << 10
+	maxModuleSize    = 1 << 20
+	// maxTerraformNesting and maxTerraformOperators bound what the parser recurses
+	// into, as a stack overflow ends the process: it takes over 20,000 levels.
+	maxTerraformNesting   = 200
+	maxTerraformOperators = 2000
+	// maxTerraformLinks bounds a scan: every policy can read every secret through
+	// one shared policy document.
+	maxTerraformLinks = 50000
+	// maxTerraformName bounds the label of a block, which every link repeats.
+	maxTerraformName = 255
+	// maxVersionSecrets bounds the secrets that one version can stand for: it has
+	// one, or a choice of a few.
+	maxVersionSecrets = 8
+)
+
+// terraformScanner finds AWS Secrets Manager secrets in *.tf files, and the IAM
+// roles, users, groups and ECS tasks that read them. It follows the references
+// between the blocks of one folder, which is a Terraform module, and evaluates
+// nothing else. It never reads a secret's value.
+type terraformScanner struct {
+	opts ScanOptions
+}
+
+func newTerraformScanner(opts ScanOptions) *terraformScanner { return &terraformScanner{opts: opts} }
+
+func (s *terraformScanner) Name() string { return tfSurface }
+
+func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
+	type file struct{ path, rel string }
+	folders := map[string][]file{}
+	err := walkFiles(ctx, root, s.opts, isTerraformPath, func(p, rel string) {
+		folders[path.Dir(rel)] = append(folders[path.Dir(rel)], file{p, rel})
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	out := &tfOutput{repo: s.opts.Repo, seen: map[string]bool{}, edge: map[string]int{}}
+	work := maxTerraformWork
+	stopped := false
+	for _, dir := range slices.Sorted(maps.Keys(folders)) {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		folder := dir
+		if dir == "." {
+			folder = ""
+		}
+		m := newTFModule(folder, &work)
+		size := 0
+		for _, f := range folders[dir] {
+			src := s.read(f.path, f.rel)
+			if size += len(src); size > maxModuleSize {
+				s.opts.warn(dir, fmt.Sprintf("over %d MB of Terraform in one folder; the rest are ignored", maxModuleSize>>20))
+				break
+			}
+			if body := s.parse(src, f.rel); body != nil && !m.add(body, f.rel) {
+				s.opts.warn(f.rel, fmt.Sprintf("a name over %d characters; ignored", maxTerraformName))
+			}
+		}
+		work = min(max(work, 0), maxTerraformWork) + size*tfWorkPerByte
+		m.secretNodes(out)
+		if stopped {
+			continue
+		}
+		switch linked := m.readers(out) && m.tasks(out); {
+		case work <= 0:
+			s.opts.warn(dir, "too many references between locals and policies in this folder; the rest are ignored")
+		case !linked:
+			stopped = true
+			s.opts.warn(dir, fmt.Sprintf("over %d readers of secrets in this scan; the rest are ignored", maxTerraformLinks))
+		}
+	}
+	return out.nodes, out.edges, nil
+}
+
+// isTerraformPath reports whether rel is a Terraform file that is not part of a
+// downloaded module.
+func isTerraformPath(rel string) bool {
+	return strings.HasSuffix(rel, ".tf") && !slices.Contains(strings.Split(rel, "/"), ".terraform")
+}
+
+// read returns the text of a Terraform file, or nothing after a warning.
+func (s *terraformScanner) read(file, rel string) []byte {
+	f, err := os.Open(file) // #nosec G304 -- a file of the folder the user scans
+	if err != nil {
+		s.opts.warn(rel, "cannot be read")
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	src, err := io.ReadAll(io.LimitReader(f, maxTerraformSize+1))
+	if err != nil {
+		s.opts.warn(rel, "cannot be read")
+		return nil
+	}
+	if len(src) > maxTerraformSize {
+		s.opts.warn(rel, fmt.Sprintf("over %d KB; not scanned", maxTerraformSize>>10))
+		return nil
+	}
+	return src
+}
+
+// parse returns the content of a Terraform file, or nil after a warning.
+func (s *terraformScanner) parse(src []byte, rel string) (body *hclsyntax.Body) {
+	defer func() { // the parser panics when it finds a mistake of its own
+		if recover() != nil {
+			s.opts.warn(rel, "not valid Terraform")
+			body = nil
+		}
+	}()
+	deepest, operators, matched := nesting(src)
+	if deepest > maxTerraformNesting || operators > maxTerraformOperators {
+		s.opts.warn(rel, "nested too deeply; not scanned")
+		return nil
+	}
+	if matched {
+		if f, diags := hclsyntax.ParseConfig(src, rel, hcl.InitialPos); !diags.HasErrors() {
+			return f.Body.(*hclsyntax.Body)
+		}
+	}
+	s.opts.warn(rel, "not valid Terraform")
+	return nil
+}
+
+// closers has the token that closes each token that opens something.
+var closers = map[hclsyntax.TokenType]hclsyntax.TokenType{
+	hclsyntax.TokenOBrace:          hclsyntax.TokenCBrace,
+	hclsyntax.TokenOBrack:          hclsyntax.TokenCBrack,
+	hclsyntax.TokenOParen:          hclsyntax.TokenCParen,
+	hclsyntax.TokenOQuote:          hclsyntax.TokenCQuote,
+	hclsyntax.TokenOHeredoc:        hclsyntax.TokenCHeredoc,
+	hclsyntax.TokenTemplateInterp:  hclsyntax.TokenTemplateSeqEnd,
+	hclsyntax.TokenTemplateControl: hclsyntax.TokenTemplateSeqEnd,
+}
+
+// nesting returns what the parser recurses into: the most brackets, quotes and
+// templates that are open at once in src, and the number of the operators that
+// nest without one. It reports false at a bracket that closes another one than the
+// last, which the parser goes past as if it was not there.
+func nesting(src []byte) (deepest, operators int, matched bool) {
+	tokens, _ := hclsyntax.LexConfig(src, "", hcl.InitialPos) // the parser reports errors
+	var open []hclsyntax.TokenType                            // what closes each
+	for i, t := range tokens {
+		switch t.Type {
+		case hclsyntax.TokenBang, hclsyntax.TokenQuestion, hclsyntax.TokenStar, hclsyntax.TokenTemplateControl:
+			operators++
+		case hclsyntax.TokenMinus:
+			if i+1 == len(tokens) || tokens[i+1].Type != hclsyntax.TokenNumberLit {
+				operators++
+			}
+		case hclsyntax.TokenCBrace, hclsyntax.TokenCBrack, hclsyntax.TokenCParen,
+			hclsyntax.TokenCQuote, hclsyntax.TokenCHeredoc, hclsyntax.TokenTemplateSeqEnd:
+			if len(open) == 0 || open[len(open)-1] != t.Type {
+				return deepest, operators, false
+			}
+			open = open[:len(open)-1]
+		}
+		if closer, ok := closers[t.Type]; ok {
+			open = append(open, closer)
+			deepest = max(deepest, len(open))
+		}
+	}
+	return deepest, operators, true
+}
+
+// tfBlock is a resource or data block, and the file it is in.
+type tfBlock struct {
+	name string
+	file string
+	line int
+	body *hclsyntax.Body
+}
+
+func (b *tfBlock) attr(name string) hclsyntax.Expression {
+	if a := b.body.Attributes[name]; a != nil {
+		return a.Expr
+	}
+	return nil
+}
+
+func (b *tfBlock) location() graph.Location {
+	return graph.Location{File: b.file, Line: b.line, Surface: tfSurface}
+}
+
+// tfModule is what the scanner uses of the files of one folder.
+type tfModule struct {
+	dir    string
+	blocks map[string][]*tfBlock           // by type; a data block's starts with "data."
+	values map[string]hclsyntax.Expression // of "var.<name>" (the default) and "local.<name>"
+	work   *int                            // left for the folder; see spend
+	// variables has what an expression refers to, as finding it can be slow.
+	variables map[hclsyntax.Expression][]hcl.Traversal
+	// loop has what "each.value", "<iterator>.value" or the variable of a for
+	// stands for in the round that is being read.
+	loop map[string]hclsyntax.Expression
+	// secretOf has the secrets a secret or a version of it stands for, by address.
+	secretOf  map[string][]graph.Node
+	documents map[string]*tfBlock     // the policy documents, by address
+	grants    map[string][]graph.Node // see documentGrants
+}
+
+func newTFModule(dir string, work *int) *tfModule {
+	return &tfModule{
+		dir:       dir,
+		blocks:    map[string][]*tfBlock{},
+		values:    map[string]hclsyntax.Expression{},
+		work:      work,
+		variables: map[hclsyntax.Expression][]hcl.Traversal{},
+		loop:      map[string]hclsyntax.Expression{},
+		secretOf:  map[string][]graph.Node{},
+		documents: map[string]*tfBlock{},
+		grants:    map[string][]graph.Node{},
+	}
+}
+
+// add adds the blocks and locals of a file, and reports whether all their names
+// were short enough.
+func (m *tfModule) add(body *hclsyntax.Body, file string) bool {
+	ok := true
+	for _, b := range body.Blocks {
+		kind, labels := b.Type, b.Labels
+		switch {
+		case b.Type == "locals":
+			for name, a := range b.Body.Attributes {
+				if len(name) > maxTerraformName {
+					ok = false
+					continue
+				}
+				m.values["local."+name] = a.Expr
+			}
+			continue
+		case b.Type == "variable" && len(labels) == 1:
+			if len(labels[0]) > maxTerraformName {
+				ok = false
+				continue
+			}
+			if a := b.Body.Attributes["default"]; a != nil {
+				m.values["var."+labels[0]] = a.Expr
+			}
+			continue
+		case b.Type == "resource" && len(labels) == 2:
+			kind = labels[0]
+		case b.Type == "data" && len(labels) == 2:
+			kind = "data." + labels[0]
+		case (b.Type == "module" || b.Type == "output") && len(labels) == 1:
+		default:
+			continue
+		}
+		name := labels[len(labels)-1]
+		if len(name) > maxTerraformName {
+			ok = false
+			continue
+		}
+		block := &tfBlock{name: name, file: file, line: b.TypeRange.Start.Line, body: b.Body}
+		m.blocks[kind] = append(m.blocks[kind], block)
+		if kind == tfDoc {
+			m.documents[tfDoc+"."+name] = block
+		}
+	}
+	return ok
+}
+
+// tfOutput collects the nodes and edges of a scan, each once.
+type tfOutput struct {
+	repo  string
+	nodes []graph.Node
+	edges []graph.Edge
+	seen  map[string]bool // node IDs
+	edge  map[string]int  // the index of an edge, by ID
+	links int
+}
+
+func (o *tfOutput) add(n graph.Node) {
+	if !o.seen[n.ID] {
+		o.seen[n.ID] = true
+		o.nodes = append(o.nodes, n)
+	}
+}
+
+// link says that the consumer called address uses a secret, and reports false
+// once the scan has maxTerraformLinks links or the folder no work left.
+func (o *tfOutput) link(m *tfModule, address string, secret graph.Node, et graph.EdgeType, ev string, loc graph.Location) bool {
+	if o.links == maxTerraformLinks || !m.spend(tfStepCost) {
+		return false
+	}
+	consumer := graph.Node{
+		ID:    graph.NodeID(graph.NodeConsumer, m.nodeKey(o.repo, address)),
+		Type:  graph.NodeConsumer,
+		Name:  strings.TrimPrefix(m.dir+"/"+address, "/"),
+		Attrs: map[string]string{"surface": tfSurface, "repo": o.repo, "module": m.dir},
+	}
+	o.add(consumer)
+	e := structuralEdge(consumer.ID, secret.ID, et, ev, secret.Name, loc)
+	i, ok := o.edge[e.ID]
+	if !ok {
+		o.links++
+		o.edge[e.ID] = len(o.edges)
+		o.edges = append(o.edges, e)
+	} else if at := &o.edges[i].Provenance.Locations; !slices.Contains(*at, loc) {
+		o.links++
+		*at = append(*at, loc) // each file can have other owners
+	}
+	return true
+}
+
+// nodeKey is the canonical key of a block of the module.
+func (m *tfModule) nodeKey(repo, address string) string {
+	return "tf:" + keyPart(repo) + "/" + keyPart(m.dir) + "/" + address
+}
+
+// secretNodes adds the module's secrets, and records what each version of one stands
+// for. A secret whose name is not known offline is called by its address, which other
+// modules use too, so name-match skips it.
+func (m *tfModule) secretNodes(out *tfOutput) {
+	for _, b := range m.blocks[tfSecret] {
+		address := tfSecret + "." + b.name
+		n := graph.Node{
+			ID:    graph.NodeID(graph.NodeSecret, m.nodeKey(out.repo, address)),
+			Type:  graph.NodeSecret,
+			Name:  m.text(b.attr("name")),
+			Attrs: map[string]string{"surface": tfSurface, "repo": out.repo, "module": m.dir},
+		}
+		if n.Name == "" {
+			n.Name = address
+			n.Attrs["unnamed"] = "true"
+		}
+		out.add(n)
+		m.secretOf[address] = []graph.Node{n}
+	}
+	m.each(tfVersion, func(b *tfBlock) bool { // its arn is the secret's
+		address := tfVersion + "." + b.name
+		secrets := unique(slices.Concat(m.secretOf[address], m.secretsIn(b.attr("secret_id"))))
+		m.secretOf[address] = slices.Clone(secrets[:min(len(secrets), maxVersionSecrets)])
+		return true
+	})
+}
+
+// tasks links each container of an ECS task to the secrets it gets, and reports
+// whether all links were made.
+func (m *tfModule) tasks(out *tfOutput) bool {
+	return m.each(tfTask, func(b *tfBlock) bool {
+		for i, c := range asList(m.data(b.attr("container_definitions"))) {
+			container, _ := c.(map[string]any)
+			name := fmt.Sprint(i)
+			if leaf, _ := container["name"].(tfLeaf); leaf.text != "" && len(leaf.text) <= maxTerraformName {
+				name = leaf.text
+			}
+			address := fmt.Sprintf("%s.%s [%s]", tfTask, b.name, name)
+			for _, s := range asList(container["secrets"]) {
+				entry, _ := s.(map[string]any)
+				for _, from := range asList(entry["valueFrom"]) {
+					leaf, _ := from.(tfLeaf)
+					for _, secret := range leaf.secrets {
+						if !out.link(m, address, secret, graph.EdgeInjects, "container_definitions.secrets", b.location()) {
+							return false
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+}

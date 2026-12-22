@@ -72,45 +72,13 @@ func (s *k8sScanner) Scan(ctx context.Context, root string) ([]graph.Node, []gra
 	var edges []graph.Edge
 	s.mounts, s.overMounts, s.links = 0, false, 0
 
-	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		rel, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			rel = path
-		}
-		rel = filepath.ToSlash(rel)
-		if err != nil {
-			if path == root {
-				return err
-			}
-			s.opts.warn(rel, "cannot be read")
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if d.IsDir() {
-			if path != root && (d.Name() == ".git" || d.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !isYAMLPath(path) {
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			s.opts.warn(rel, "not a regular file")
-			return nil
-		}
+	err := walkFiles(ctx, root, s.opts, isYAMLPath, func(path, rel string) {
 		fileNodes, fileEdges := s.scanFile(path, rel)
 		nodes = append(nodes, fileNodes...)
 		edges = append(edges, fileEdges...)
-		return nil
 	})
-	if walkErr != nil {
-		return nil, nil, walkErr
+	if err != nil {
+		return nil, nil, err
 	}
 	return nodes, edges, nil
 }
@@ -243,7 +211,7 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 			}
 			sn := s.secretNode(ns, secretName)
 			nodes = append(nodes, sn)
-			edges = append(edges, k8sEdge(consumerID, sn.ID, et, ev, secretName, loc))
+			edges = append(edges, structuralEdge(consumerID, sn.ID, et, ev, secretName, loc))
 		}
 	}
 
@@ -313,9 +281,9 @@ func (s *k8sScanner) consumerNode(ns, kind, name, container string) graph.Node {
 	}
 }
 
-// k8sEdge is a structural edge src -> dst (directed, confidence 1.0) of type
+// structuralEdge is a structural edge src -> dst (directed, confidence 1.0) of type
 // et, found at loc through the evidence ev and the token.
-func k8sEdge(src, dst string, et graph.EdgeType, ev, token string, loc graph.Location) graph.Edge {
+func structuralEdge(src, dst string, et graph.EdgeType, ev, token string, loc graph.Location) graph.Edge {
 	return graph.Edge{
 		ID:         graph.EdgeID(src, dst, et),
 		Src:        src,
@@ -619,7 +587,7 @@ func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph
 	pivot := s.secretNode(ns, targetName)
 	loc := graph.Location{File: rel, Surface: "k8s"}
 	nodes := []graph.Node{consumer, pivot}
-	edges := []graph.Edge{k8sEdge(consumer.ID, pivot.ID, graph.EdgeSyncs, "spec.target.name", targetName, loc)}
+	edges := []graph.Edge{structuralEdge(consumer.ID, pivot.ID, graph.EdgeSyncs, "spec.target.name", targetName, loc)}
 
 	// Store-keyed backend node per remoteRef key + a references edge
 	// ExternalSecret -> store:<key>. This edge is what the reference-chain rule
@@ -633,7 +601,7 @@ func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph
 		}
 		sn := s.storeSecretNode(scope, k)
 		nodes = append(nodes, sn)
-		edges = append(edges, k8sEdge(consumer.ID, sn.ID, graph.EdgeReferences, "spec.data[].remoteRef.key", k, loc))
+		edges = append(edges, structuralEdge(consumer.ID, sn.ID, graph.EdgeReferences, "spec.data[].remoteRef.key", k, loc))
 	}
 
 	if ns != "" {

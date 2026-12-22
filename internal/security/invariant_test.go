@@ -21,7 +21,7 @@ import (
 )
 
 // knownSecret is the RAW value present in every fixture (gitleaks report, k8s
-// inline Secret). The §16 invariant: it must appear in NONE of the DB bytes,
+// inline Secret, Terraform). The §16 invariant: it must appear in NONE of the DB bytes,
 // any renderer output, any node/edge JSON, or any captured log line.
 const knownSecret = "AKIAIOSFODNN7EXAMPLE"
 
@@ -90,7 +90,7 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 		t.Fatalf("ReplaceSources ingest: %v", err)
 	}
 
-	// 2) Scan k8s + gha surfaces (with inline fingerprinting on so the inline
+	// 2) Scan the k8s, gha and Terraform surfaces (with inline fingerprinting on so the inline
 	//    Secret value is hashed then discarded, same invariant path).
 	runID2, err := st.BeginRun("scan", []string{root})
 	if err != nil {
@@ -177,6 +177,11 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	}
 	if !bytes.Contains(renderOutputs["name:aws-creds json"], []byte("@o/sre")) {
 		t.Errorf("json output lacks the owner from CODEOWNERS, so the invariant did not cover it")
+	}
+	for _, reader := range []string{"infra/aws_iam_role.reader", "infra/aws_ecs_task_definition.app [app]"} {
+		if !bytes.Contains(renderOutputs["name:aws-creds json"], []byte(reader)) {
+			t.Errorf("json output lacks %s, so the invariant did not cover Terraform", reader)
+		}
 	}
 	// Assert: the scanned folder's absolute path is absent from every renderer output.
 	for format, out := range renderOutputs {
