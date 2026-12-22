@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `scan` warns of a symbolic link to a folder, which it does not follow. Until now it
+  skipped the folder without a word, also when the link was the path to scan. Links in
+  `.terraform`, `.git` and `node_modules` give no warning. As after any skipped file, a
+  policy that is a permissions boundary is then listed.
+
 ## [1.7.3] - 2026-12-22
 
 ### Fixed
