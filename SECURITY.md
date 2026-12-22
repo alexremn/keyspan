@@ -104,7 +104,8 @@ keyspan stores the `name` of an `aws_secretsmanager_secret` and of an ECS
 container, the name of a secret in an ARN or a `data` source, and the names of
 blocks and folders. All but the last can be built from locals and variable
 defaults, which are then stored as part of the name, so do not build a name from a
-variable whose default is a secret. Nothing else is stored: not
+variable whose default is a secret. A container name written as `sensitive(...)` is
+not stored; one inside a list that is `sensitive(...)` as a whole is. Nothing else is stored: not
 `secret_string`, a container's `environment`, a description or a policy's text.
 
 ## Names Taken from CODEOWNERS

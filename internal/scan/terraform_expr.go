@@ -5,7 +5,6 @@ package scan
 import (
 	"encoding/json"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -90,6 +89,11 @@ type tfLeaf struct {
 // region, in the resources of an IAM policy.
 var tfEverySecret = regexp.MustCompile(`^(\*|arn:[^:]*:secretsmanager:(\*|[^:]*:\*|[^:]*:[^:]*:(\*|secret:\*)))$`)
 
+// isEverySecret reports whether a resource of an IAM policy stands for every secret.
+func isEverySecret(resource string) bool {
+	return len(resource) <= maxTerraformARN && tfEverySecret.MatchString(resource)
+}
+
 // data returns the lists ([]any), objects (map[string]any) and leaves (tfLeaf) that
 // expr describes: HCL as in jsonencode([...]), or JSON written as a string. Both
 // values of a condition are there, as a list; read lists with asList. Null is nil.
@@ -113,8 +117,15 @@ func (m *tfModule) dataAt(expr hclsyntax.Expression, depth int) any {
 		return []any{m.dataAt(e.TrueResult, depth+1), m.dataAt(e.FalseResult, depth+1)}
 	case *hclsyntax.FunctionCallExpr:
 		switch {
-		case slices.Contains([]string{"jsonencode", "sensitive", "nonsensitive"}, e.Name) && len(e.Args) == 1:
+		case e.Name == "jsonencode" && len(e.Args) == 1:
 			return m.dataAt(e.Args[0], depth+1)
+		case (e.Name == "sensitive" || e.Name == "nonsensitive") && len(e.Args) == 1:
+			v := m.dataAt(e.Args[0], depth+1)
+			if leaf, ok := v.(tfLeaf); ok {
+				leaf.text = "" // it must not end up in a name
+				return leaf
+			}
+			return v
 		case e.Name == "concat" || e.Name == "flatten":
 			return m.list(e.Args, depth+1)
 		}
@@ -139,11 +150,10 @@ func (m *tfModule) dataAt(expr hclsyntax.Expression, depth int) any {
 		if v, ok := m.jsonData(e, depth+1); ok {
 			return v
 		}
-		leaf.every = tfEverySecret.MatchString(m.partText(e)) // its region may not be known
+		leaf.every = isEverySecret(m.partText(e)) // also when its region is not known
 	}
 	leaf.text, leaf.secrets = m.text(expr), m.secretsIn(expr)
 	leaf.readers = m.refs(expr, tfRole, tfUser)
-	leaf.every = leaf.every || tfEverySecret.MatchString(leaf.text)
 	return leaf
 }
 
@@ -265,6 +275,6 @@ func (m *tfModule) fromJSONString(s string, parts []hclsyntax.Expression, depth 
 		}
 	}
 	leaf.secrets = m.addNamed(leaf.secrets, secretInARN(arn))
-	leaf.every = tfEverySecret.MatchString(arn)
+	leaf.every = isEverySecret(arn)
 	return leaf
 }
