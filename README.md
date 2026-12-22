@@ -118,8 +118,8 @@ defaults; otherwise it is listed by its address, such as
 override file or the caller of a module can set another value, so check such a name.
 
 A role that may read every secret (`Resource: "*"`) is listed for every Terraform
-secret of the scan as `[low 0.55]`, as the files do not show whether it is in the same
-AWS account. `--min-confidence 0.6` hides these, and links by name with them. An
+secret in the same scanned folder, subfolders included, as `[low 0.55]`, as the files
+do not show whether it is in the same AWS account. `--min-confidence 0.6` hides these, and links by name with them. An
 administrator, whose policy allows every action on everything, is not listed.
 
 No reader in the list does not mean that nothing reads the secret. keyspan does not
@@ -127,6 +127,8 @@ see:
 
 - administrators, AWS managed policies such as `SecretsManagerReadWrite`, and grants
   through an ARN with a pattern in the name, such as `app/*`;
+- a role that may read every secret, for the secrets of another scanned folder, also in
+  one command (`scan infra apps`): scan the folder above both instead;
 - a `*` that the caller of a module hands to it as the resource;
 - what a module from a registry or another repository does with a secret, or a local
   one that gets a whole other module (`s = module.s`);
