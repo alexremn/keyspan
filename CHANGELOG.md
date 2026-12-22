@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-23
+
 ### Changed
 
 - `scan` warns of a symbolic link that may lead to a folder, as it does not follow it.
   Until now it left out the manifests and Terraform in it without a word, also when the
   link was the path to scan, where a slash at its end makes `scan` read them. A link out
-  of the scanned folder always counts, as its target is not looked up. Links in
+  of the scanned folder always counts, as its target is not looked up. Of over 5,000
+  links the rest are ignored, with a warning. Links in
   `.terraform`, `.git` and `node_modules` give no warning. As after any skipped file, a
   policy that is a permissions boundary is then listed.
 
@@ -498,7 +501,8 @@ database does not need to be recreated.
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.7.3...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/alexremn/keyspan/compare/v1.7.3...v1.8.0
 [1.7.3]: https://github.com/alexremn/keyspan/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/alexremn/keyspan/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/alexremn/keyspan/compare/v1.7.0...v1.7.1
