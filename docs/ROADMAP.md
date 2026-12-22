@@ -44,7 +44,7 @@ repositories.
 - Secrets are followed through the calls and outputs of local modules, and through
   ARNs and `data` sources by name.
 
-## v1.7 — more Terraform readers
+## v1.7 — more Terraform readers (shipped)
 
 - The passwords that RDS keeps in Secrets Manager, the roles that may read every
   secret (`*`), and those that a secret's own policy names.
