@@ -27,8 +27,9 @@ const maxPolicyWork = maxTerraformWork / 4
 // by what is done with them. Each has its own limits, as nothing but the list of
 // boundaries depends on it.
 type tfPolicyUses struct {
-	limits  []tfFlow        // where each boundary comes from
-	grants  map[tfPort]bool // where all other policies come from
+	into    map[tfPort][]tfFlow // what modules hand to each other, as in tfFlows, with policies
+	limits  []tfFlow            // where each boundary comes from
+	grants  map[tfPort]bool     // where all other policies come from
 	work    int
 	handed  int             // how many policies modules hand to each other
 	partial bool            // something was left out, so no policy is known to be only a boundary
@@ -37,7 +38,7 @@ type tfPolicyUses struct {
 }
 
 func newTFPolicyUses() *tfPolicyUses {
-	return &tfPolicyUses{grants: map[tfPort]bool{}, work: maxPolicyWork, called: map[string]bool{}}
+	return &tfPolicyUses{into: map[tfPort][]tfFlow{}, grants: map[tfPort]bool{}, work: maxPolicyWork, called: map[string]bool{}}
 }
 
 // tfPolicyText are the blocks that are the text of a policy. A policy that they name,
@@ -95,7 +96,7 @@ func (m *tfModule) useArguments(uses *tfPolicyUses, kind string, b *tfBlock) {
 		case isBoundary(name):
 			limits = append(limits, expr)
 		case kind == tfRole && name == "managed_policy_arns", kind == "module" && !slices.Contains(tfCallArgs, name):
-			byKey = byKey || m.usesKey(expr)
+			byKey = byKey || m.usesKey(expr, []string{"each"})
 			if !here { // what a module of the scan does with it is known
 				grants = append(grants, expr)
 			}
@@ -127,6 +128,9 @@ func (m *tfModule) useKeys(uses *tfPolicyUses, each hclsyntax.Expression) {
 		return
 	}
 	for _, item := range object.Items {
+		if !m.spend(tfStepCost) {
+			return
+		}
 		uses.grant(m, item.KeyExpr)
 	}
 }
@@ -134,28 +138,37 @@ func (m *tfModule) useKeys(uses *tfPolicyUses, each hclsyntax.Expression) {
 // useTexts notes the policies whose text is all or a part of one in b, whose policies
 // are in the bodies that all goes through.
 func (m *tfModule) useTexts(uses *tfPolicyUses, b *tfBlock, all func(func(*hclsyntax.Body) bool) bool) {
+	loops := []string{"each", "inline_policy"}
+	for _, inner := range b.body.Blocks {
+		if a := inner.Body.Attributes["iterator"]; a != nil {
+			loops = append(loops, hcl.ExprAsKeyword(a.Expr))
+		}
+	}
 	byKey := false
 	m.eachValue("each.value", b.attr("for_each"), func() bool {
-		return all(func(body *hclsyntax.Body) bool {
+		if !all(func(body *hclsyntax.Body) bool {
 			for _, name := range tfTextArgs {
 				if a := body.Attributes[name]; a != nil && !m.isWrittenOut(a.Expr) {
-					byKey = byKey || m.usesKey(a.Expr)
-					uses.grant(m, a.Expr)
+					byKey = byKey || m.usesKey(a.Expr, loops)
+					uses.grantText(m, a.Expr)
 				}
 			}
 			return m.spend(tfStepCost)
-		})
-	})
-	if !byKey {
-		return
-	}
-	if each := b.attr("for_each"); each != nil {
-		m.useKeys(uses, each)
-	}
-	for _, inner := range b.body.Blocks {
-		if each := inner.Body.Attributes["for_each"]; each != nil {
-			m.useKeys(uses, each.Expr)
+		}) {
+			return false
 		}
+		if !byKey {
+			return true
+		}
+		for _, inner := range b.body.Blocks {
+			if each := inner.Body.Attributes["for_each"]; each != nil {
+				m.useKeys(uses, each.Expr)
+			}
+		}
+		return m.spend(tfStepCost * len(b.body.Blocks))
+	})
+	if each := b.attr("for_each"); byKey && each != nil {
+		m.useKeys(uses, each)
 	}
 }
 
@@ -179,7 +192,7 @@ func (m *tfModule) isWrittenOut(text hclsyntax.Expression) bool {
 func (m *tfModule) useDecoded(uses *tfPolicyUses) {
 	for _, name := range slices.Sorted(maps.Keys(m.values)) {
 		if m.decodes(m.values[name]) {
-			uses.grant(m, m.values[name])
+			uses.grantText(m, m.values[name])
 		}
 	}
 	for _, kind := range slices.Sorted(maps.Keys(m.blocks)) {
@@ -200,7 +213,7 @@ func (m *tfModule) useDecodedIn(uses *tfPolicyUses, body *hclsyntax.Body, loops 
 	for _, name := range slices.Sorted(maps.Keys(body.Attributes)) {
 		if expr := body.Attributes[name].Expr; m.decodes(expr) {
 			for _, from := range append(slices.Clone(loops), expr) {
-				uses.grant(m, from)
+				uses.grantText(m, from)
 			}
 		}
 	}
@@ -223,13 +236,13 @@ func (m *tfModule) decodes(expr hclsyntax.Expression) bool {
 	return found
 }
 
-// usesKey reports whether expr reads each.key, or that of a dynamic block.
-func (m *tfModule) usesKey(expr hclsyntax.Expression) bool {
+// usesKey reports whether expr reads the key of one of the loops.
+func (m *tfModule) usesKey(expr hclsyntax.Expression, loops []string) bool {
 	if r := expr.Range(); !m.spend(r.End.Byte - r.Start.Byte) {
 		return false
 	}
 	for _, t := range expr.Variables() {
-		if stepName(nth(t, 1)) == "key" && !slices.Contains([]string{"var", "local", "module"}, t.RootName()) {
+		if stepName(nth(t, 1)) == "key" && slices.Contains(loops, t.RootName()) {
 			return true
 		}
 	}
@@ -269,6 +282,19 @@ func (u *tfPolicyUses) grant(m *tfModule, expr hclsyntax.Expression) {
 	}
 }
 
+// grantText is grant for where only the text of a policy matters, not its name.
+func (u *tfPolicyUses) grantText(m *tfModule, expr hclsyntax.Expression) {
+	m.onlyTexts = true
+	u.grant(m, expr)
+	m.onlyTexts = false
+}
+
+// isNamed reports whether t is the ARN, ID or name of a block, and not all of it.
+func isNamed(t hcl.Traversal) bool {
+	attr, ok := t[len(t)-1].(hcl.TraverseAttr)
+	return ok && len(t) > 2 && slices.Contains([]string{"arn", "id", "name"}, attr.Name)
+}
+
 func (u *tfPolicyUses) limit(m *tfModule, expr hclsyntax.Expression) {
 	_, ports, policies := m.origins(expr)
 	switch {
@@ -282,12 +308,12 @@ func (u *tfPolicyUses) limit(m *tfModule, expr hclsyntax.Expression) {
 
 // settle finds the policies that are only boundaries, once all folders are read. What
 // a folder that is not called returns is used outside the scan.
-func (u *tfPolicyUses) settle(flows *tfFlows) {
+func (u *tfPolicyUses) settle() {
 	if u.partial {
 		return
 	}
 	outputs := map[string][]tfPort{}
-	for p := range flows.into {
+	for p := range u.into {
 		if strings.HasPrefix(p.name, "output.") {
 			outputs[p.folder] = append(outputs[p.folder], p)
 			if !u.called[p.folder] && !isBoundary(p.name) {
@@ -296,7 +322,7 @@ func (u *tfPolicyUses) settle(flows *tfFlows) {
 		}
 	}
 	u.work = maxPolicyWork
-	carry := u.carriers(flows)
+	carry := u.carriers()
 	limits := map[tfPort]bool{}
 	for _, f := range u.limits {
 		if u.isOne(f, carry) {
@@ -305,10 +331,10 @@ func (u *tfPolicyUses) settle(flows *tfFlows) {
 			}
 		}
 	}
-	granted, all := u.behind(flows, u.grants, func(p tfPort, f tfFlow) bool {
+	granted, all := u.behind(u.grants, func(p tfPort, f tfFlow) bool {
 		return f.key == "" || p.key == "" || f.key == p.key
 	}, outputs)
-	limited, allLimited := u.behind(flows, limits, func(p tfPort, f tfFlow) bool {
+	limited, allLimited := u.behind(limits, func(p tfPort, f tfFlow) bool {
 		return (f.key == "" || f.key == p.key) && !f.unsure && u.isOne(f, carry)
 	}, nil)
 	if !all || !allLimited {
@@ -321,10 +347,10 @@ func (u *tfPolicyUses) settle(flows *tfFlows) {
 
 // carriers returns the variables and outputs that a policy can come from, whatever
 // entry of them is read.
-func (u *tfPolicyUses) carriers(flows *tfFlows) map[tfPort]bool {
+func (u *tfPolicyUses) carriers() map[tfPort]bool {
 	carry, to := map[tfPort]bool{}, map[tfPort][]tfPort{}
 	var todo []tfPort
-	for port, into := range flows.into {
+	for port, into := range u.into {
 		for _, f := range into {
 			u.work -= tfStepCost * (1 + len(f.from))
 			if len(f.policies) > 0 && !carry[port] {
@@ -371,7 +397,7 @@ func (u *tfPolicyUses) isOne(f tfFlow, carry map[tfPort]bool) bool {
 
 // behind returns start and what those ports get, through all modules of the scan, from
 // the flows that follow accepts, and reports whether that is all.
-func (u *tfPolicyUses) behind(flows *tfFlows, start map[tfPort]bool, follow func(tfPort, tfFlow) bool, outputs map[string][]tfPort) (map[tfPort]bool, bool) {
+func (u *tfPolicyUses) behind(start map[tfPort]bool, follow func(tfPort, tfFlow) bool, outputs map[string][]tfPort) (map[tfPort]bool, bool) {
 	seen := maps.Clone(start)
 	todo := slices.Collect(maps.Keys(start))
 	add := func(ports []tfPort) {
@@ -388,7 +414,7 @@ func (u *tfPolicyUses) behind(flows *tfFlows, start map[tfPort]bool, follow func
 			u.work -= tfStepCost * len(outputs[p.folder])
 			add(outputs[p.folder])
 		}
-		for _, f := range flows.into[tfPort{folder: p.folder, name: p.name}] {
+		for _, f := range u.into[tfPort{folder: p.folder, name: p.name}] {
 			if u.work -= tfStepCost * (1 + len(f.from) + len(f.policies)); u.work <= 0 {
 				return nil, false
 			}
