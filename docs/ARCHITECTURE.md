@@ -20,22 +20,29 @@ Each stage is a package with one responsibility and a typed boundary:
 - **The Terraform scanner** (`internal/scan/terraform*.go`) parses `*.tf` with
   `hashicorp/hcl` and evaluates nothing: a folder is a module, and a policy or a
   task is linked to the secret its expression refers to in that folder, also
-  through locals; `for`, `for_each` and `dynamic` are read once for each value that
-  is written out. A policy counts when an `Allow` statement covers
+  through locals; `for`, `for_each` and `dynamic` are read once for each value
+  that is written out. It reads the folders twice, as they do not fit in memory
+  together: first it notes which secrets each call of a scanned folder hands to
+  which variable, and which each output returns, by entry where an object is
+  written out; then it links the readers, with a variable or an output standing
+  for the secrets of all its callers. A secret known only by its name, from an
+  ARN or a `data` source, is a node of its own, which `name-match` links. A
+  policy counts when an `Allow` statement covers
   `secretsmanager:GetSecretValue`; it is read from an `aws_iam_policy_document`,
-  `jsonencode` or JSON in a heredoc. The consumer is the role, user or group it is
-  attached to, else the policy itself, or the document when it is handed to a module
-  or an output. A statement with principals belongs to a resource's policy, and a
-  permissions boundary grants nothing, so neither counts. Both values of a condition
-  do. IAM conditions and `Deny` are not weighed against an `Allow`. The
-  parser recurses, and a stack overflow would end the process, so a file nested
-  over 200 levels, with over 2,000 operators or with brackets that do not match is
-  skipped before it is parsed. So is a file over 64 KB, and what a folder has
-  over 1 MB: a folder's files are in memory together, one folder at a time. A
-  scan stops at 50,000 readers. Following references has a budget, as locals can
-  name each other many times over: one for the scan, and one for each folder that
-  grows with its size. When both are used up, the folder's other readers are
-  ignored, and only names that are written out are known. Each of these limits
+  `jsonencode` or JSON in a heredoc. The consumer is the role, user or group it
+  is attached to, else the policy itself, or the document when it is handed to a
+  module or an output. A statement with principals belongs to a resource's
+  policy, and a permissions boundary grants nothing, so neither counts. Both
+  values of a condition do. IAM conditions and `Deny` are not weighed against an
+  `Allow`. The parser recurses, and a stack overflow would end the process, so a
+  file nested over 200 levels, with over 2,000 operators or with brackets that
+  do not match is skipped before it is parsed. So is a file over 64 KB, and what
+  a folder has over 1 MB: a folder's files are in memory together, one folder at
+  a time. A scan stops at 50,000 readers. Following references has a budget, as
+  locals can name each other many times over: one for the scan, and one for each
+  folder that grows with its size. When both are used up, the folder's other
+  readers are ignored, and only names that are written out are known. A scan
+  also stops at 50,000 secrets handed between modules. Each of these limits
   gives a warning.
 - **Code owners** (`scan.CodeOwners`) runs once per scanned root, after its
   scanners. It takes each consumer's files from the locations of its structural
@@ -79,6 +86,7 @@ recomputes correlation over the current graph.
   | Kubernetes workload | `k8s:<repo>/<namespace>/<kind>/<name>#<container>` |
   | ExternalSecret | `k8s:<repo>/<namespace>/ExternalSecret/<name>` |
   | Terraform secret, IAM reader or ECS container | `tf:<repo>/<folder>/<address>` |
+  | Terraform secret known by its name | `tf:<repo>/<folder>/name/<name>` |
   | Backend key | `store:<repo>/SecretStore/<namespace>/<store>/<key>` or `store:<repo>/<store kind>/<store>/<key>` |
   | Namespace owner | `ns:<namespace>` |
   | CODEOWNERS owner | `team:<owner>`, `user:<owner>` or `email:<owner>` |

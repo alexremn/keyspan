@@ -63,11 +63,11 @@ DATABASE_PASSWORD
   │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
   │    linked by name-match (0.55): database-password (k8s repo/prod) ~ DATABASE_PASSWORD (gitleaks)
   │    detected_as — detected_as — gitleaks rule "generic-api-key"
-  ├─ infra/aws_iam_role.backup  [low 0.55]
+  ├─ infra/modules/backup/aws_iam_role.backup  [low 0.55]
   │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
   │    linked by reference-chain (0.90): database-password (k8s repo/prod) ~ prod/database/password (store repo)
   │    linked by name-match (0.55): prod/database/password (store repo) ~ prod/database/password (terraform repo/infra)
-  │    references — references — aws_iam_role_policy.backup
+  │    references — references — aws_iam_role_policy.backup, through module calls
   │    owners: @keyspan-demo/platform
   ├─ prod/Deployment/api [api]  [low 0.55]
   │    linked by name-match (0.55): DATABASE_PASSWORD (gha repo) ~ database-password (k8s repo/prod)
@@ -108,7 +108,8 @@ a repository. Findings from a report have no owners.
 
 In Terraform, keyspan finds AWS Secrets Manager secrets, the IAM roles, users and
 groups whose policies may read them, and the ECS containers that get them. It
-follows the references between the files of one folder and needs no AWS access. A
+follows the references between the files of a folder, and through the calls of modules
+in the scanned folder (`source = "./..."` or `"../..."`). It needs no AWS access. A
 secret is linked by name to the ExternalSecret key or workflow secret of the same
 name when its `name` is written out, or built from locals and variables with
 defaults; otherwise it is listed by its address, such as
@@ -118,17 +119,25 @@ override file or the caller of a module can set another value, so check such a n
 No reader in the list does not mean that nothing reads the secret. keyspan does not
 see:
 
-- grants through `*`, an ARN written as text, a `data` source or another module;
+- grants through `*`, or through an ARN with a pattern in the name, such as `app/*`;
+- what a module from a registry or another repository does with a secret, or a local
+  one that gets a whole other module (`s = module.s`);
+- a `data` source whose name comes from the caller of the module, or is not known;
 - the secret's own resource policy, IAM Identity Center permission sets, and the log
   options of an ECS container;
 - a policy or task made by `templatefile`, `file` or a function other than
   `jsonencode`, `concat` and `flatten`, or by a template with `%{ if }`.
 
-A role can also be listed for a secret it cannot read. A `Deny` and the conditions of
-a policy are not weighed, both values of `a ? b : c` count, the instances of a
-`count` or `for_each` block count as one, the `if` of a `for` is ignored, and an
-entry of a local that is not written out, such as one of `merge`, counts as all of
-its entries.
+A secret that is named in an ARN or a `data` source is listed by that name, and linked
+to equal names like the others. An ARN that ends in `-*` counts as the name before
+it: `secret:app-*` is listed as `app`, even if it is meant for `app-one` and `app-two`.
+
+A role can also be listed for a secret it cannot read. A module that is called from
+several places is listed once, for the secrets of all of them. A `Deny` and the
+conditions of a policy are not weighed, both values of `a ? b : c` count, the
+instances of a `count` or `for_each` block count as one, the `if` of a `for` is
+ignored, and an entry of a value that is not written out in the same folder, such as
+one of `merge` or in a loop over a variable, counts as all of its entries.
 
 A file over 64 KB and what a folder has over 1 MB are skipped with a warning.
 Terraform written as JSON (`.tf.json`) is not read.

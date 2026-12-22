@@ -101,9 +101,10 @@ never stored.
 ## Names Taken from Terraform
 
 keyspan stores the `name` of an `aws_secretsmanager_secret` and of an ECS
-container, and the names of blocks and folders. The first two can be built from
-locals and variable defaults, which are then stored as part of the name, so do not
-build a name from a variable whose default is a secret. Nothing else is stored: not
+container, the name of a secret in an ARN or a `data` source, and the names of
+blocks and folders. All but the last can be built from locals and variable
+defaults, which are then stored as part of the name, so do not build a name from a
+variable whose default is a secret. Nothing else is stored: not
 `secret_string`, a container's `environment`, a description or a policy's text.
 
 ## Names Taken from CODEOWNERS

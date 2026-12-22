@@ -39,10 +39,14 @@ repositories.
   roles, users and groups that may read them and the ECS containers that get
   them, linked by name to ExternalSecret keys. No AWS access is needed.
 
+## v1.6 — Terraform across modules
+
+- Secrets are followed through the calls and outputs of local modules, and through
+  ARNs and `data` sources by name.
+
 ## Next — close the cloud gap
 
-- **Terraform across modules**: `data` sources, module outputs, ARNs written as
-  text and the resource policy of a secret.
+- **Resource policies** of secrets, and grants on `*`.
 - **AWS IAM + Secrets Manager scanner** (the long pole): read the live account;
   **AKIA** access-key-ID and ARN identity joins.
 - **GitLab CI** scanner (`.gitlab-ci.yml` variables/`secrets:`).

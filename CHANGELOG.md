@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+After you upgrade, scan again. The database does not need to be recreated.
+
+### Added
+
+- `scan` follows AWS secrets through local Terraform modules: from the folder that
+  creates one, through outputs and arguments, to the role or container that uses it.
+  A module called from several places is listed once, for the secrets of all of them.
+- A secret named in an ARN or in a `data` source is listed by that name, with its
+  readers, and linked at 0.55 to equal names.
+
+### Fixed
+
+- An ECS container whose `secrets` list is not written out, such as
+  `secrets = var.secrets`, had no secrets.
+
 ## [1.5.0] - 2026-12-22
 
 After you upgrade, scan and ingest again. The database does not need to be
