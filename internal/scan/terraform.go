@@ -50,8 +50,9 @@ const (
 
 // terraformScanner finds AWS Secrets Manager secrets in *.tf files, and the IAM
 // roles, users, groups and ECS tasks that read them. It follows the references
-// between the blocks of one folder, which is a Terraform module, and evaluates
-// nothing else. It never reads a secret's value.
+// between the blocks of one folder, which is a Terraform module, and what the
+// modules of the scan hand to each other, and evaluates nothing else. It never
+// reads a secret's value.
 type terraformScanner struct {
 	opts ScanOptions
 }
@@ -61,51 +62,99 @@ func newTerraformScanner(opts ScanOptions) *terraformScanner { return &terraform
 func (s *terraformScanner) Name() string { return tfSurface }
 
 func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
-	type file struct{ path, rel string }
-	folders := map[string][]file{}
+	folders := map[string][]tfFile{}
 	err := walkFiles(ctx, root, s.opts, isTerraformPath, func(p, rel string) {
-		folders[path.Dir(rel)] = append(folders[path.Dir(rel)], file{p, rel})
+		folders[path.Dir(rel)] = append(folders[path.Dir(rel)], tfFile{p, rel})
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	out := &tfOutput{repo: s.opts.Repo, seen: map[string]bool{}, edge: map[string]int{}}
+	dirs := slices.Sorted(maps.Keys(folders))
+	known := map[string]bool{}
+	for _, dir := range dirs {
+		known[moduleDir(dir)] = true
+	}
 	work := maxTerraformWork
-	stopped := false
-	for _, dir := range slices.Sorted(maps.Keys(folders)) {
+	const tooMuchWork = "too many references between locals and policies in this folder; the rest are ignored"
+
+	flows := &tfFlows{into: map[tfPort][]tfFlow{}, called: map[tfPort]bool{}, found: map[tfPort][]graph.Node{}}
+	secrets := map[string]map[string][]graph.Node{} // tfModule.secretOf of each folder
+	cut := map[string]bool{}                        // the folders that ran out of work
+	full := false
+	for _, dir := range dirs {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		folder := dir
-		if dir == "." {
-			folder = ""
-		}
-		m := newTFModule(folder, &work)
-		size := 0
-		for _, f := range folders[dir] {
-			src := s.read(f.path, f.rel)
-			if size += len(src); size > maxModuleSize {
-				s.opts.warn(dir, fmt.Sprintf("over %d MB of Terraform in one folder; the rest are ignored", maxModuleSize>>20))
-				break
-			}
-			if body := s.parse(src, f.rel); body != nil && !m.add(body, f.rel) {
-				s.opts.warn(f.rel, fmt.Sprintf("a name over %d characters; ignored", maxTerraformName))
-			}
-		}
-		work = min(max(work, 0), maxTerraformWork) + size*tfWorkPerByte
+		m := s.load(dir, folders[dir], known, &work)
 		m.secretNodes(out)
-		if stopped {
-			continue
-		}
-		switch linked := m.readers(out) && m.tasks(out); {
+		secrets[dir] = m.secretOf
+		m.hideDefaults()
+		handed := full || m.handOver(flows)
+		switch {
 		case work <= 0:
-			s.opts.warn(dir, "too many references between locals and policies in this folder; the rest are ignored")
-		case !linked:
-			stopped = true
+			cut[dir] = true
+			s.opts.warn(dir, tooMuchWork)
+		case !handed:
+			full = true
+			s.opts.warn(dir, fmt.Sprintf("over %d secrets handed between modules in this scan; the rest are ignored", maxTerraformFlows))
+		}
+	}
+
+	// A folder is parsed again, as all of them do not fit in memory.
+	quiet := &terraformScanner{opts: ScanOptions{Repo: s.opts.Repo}}
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		m := quiet.load(dir, folders[dir], known, &work)
+		m.secretOf = secrets[dir]
+		m.flows = flows
+		m.hideDefaults()
+		linked := m.readers(out) && m.tasks(out)
+		if work <= 0 {
+			if !cut[dir] {
+				s.opts.warn(dir, tooMuchWork)
+			}
+		} else if !linked {
 			s.opts.warn(dir, fmt.Sprintf("over %d readers of secrets in this scan; the rest are ignored", maxTerraformLinks))
+			break
 		}
 	}
 	return out.nodes, out.edges, nil
+}
+
+type tfFile struct{ path, rel string }
+
+// moduleDir returns the folder of a module as names show it: "" for the root.
+func moduleDir(dir string) string {
+	if dir == "." {
+		return ""
+	}
+	return dir
+}
+
+// load parses the files of a folder, and gives it its part of the work.
+func (s *terraformScanner) load(dir string, files []tfFile, folders map[string]bool, work *int) *tfModule {
+	m := newTFModule(s.opts.Repo, moduleDir(dir), work)
+	size := 0
+	for _, f := range files {
+		src := s.read(f.path, f.rel)
+		if size += len(src); size > maxModuleSize {
+			s.opts.warn(dir, fmt.Sprintf("over %d MB of Terraform in one folder; the rest are ignored", maxModuleSize>>20))
+			break
+		}
+		if body := s.parse(src, f.rel); body != nil && !m.add(body, f.rel) {
+			s.opts.warn(f.rel, fmt.Sprintf("a name over %d characters; ignored", maxTerraformName))
+		}
+	}
+	*work = min(max(*work, 0), maxTerraformWork) + size*tfWorkPerByte
+	for _, b := range m.blocks["module"] {
+		if folder, ok := m.callee(b, folders); ok {
+			m.calls[b.name] = folder
+		}
+	}
+	return m
 }
 
 // isTerraformPath reports whether rel is a Terraform file that is not part of a
@@ -218,10 +267,13 @@ func (b *tfBlock) location() graph.Location {
 
 // tfModule is what the scanner uses of the files of one folder.
 type tfModule struct {
+	repo   string
 	dir    string
 	blocks map[string][]*tfBlock           // by type; a data block's starts with "data."
 	values map[string]hclsyntax.Expression // of "var.<name>" (the default) and "local.<name>"
-	work   *int                            // left for the folder; see spend
+	// defaults has the values that only count in a text; see hideDefaults.
+	defaults map[string]hclsyntax.Expression
+	work     *int // left for the folder; see spend
 	// variables has what an expression refers to, as finding it can be slow.
 	variables map[hclsyntax.Expression][]hcl.Traversal
 	// loop has what "each.value", "<iterator>.value" or the variable of a for
@@ -230,20 +282,27 @@ type tfModule struct {
 	// secretOf has the secrets a secret or a version of it stands for, by address.
 	secretOf  map[string][]graph.Node
 	documents map[string]*tfBlock     // the policy documents, by address
+	lookups   map[string]*tfBlock     // the blocks that only name a secret, by address
 	grants    map[string][]graph.Node // see documentGrants
+	calls     map[string]string       // the folders of the modules it calls, by name
+	flows     *tfFlows                // nil in the first pass
 }
 
-func newTFModule(dir string, work *int) *tfModule {
+func newTFModule(repo, dir string, work *int) *tfModule {
 	return &tfModule{
+		repo:      repo,
 		dir:       dir,
 		blocks:    map[string][]*tfBlock{},
 		values:    map[string]hclsyntax.Expression{},
+		defaults:  map[string]hclsyntax.Expression{},
 		work:      work,
 		variables: map[hclsyntax.Expression][]hcl.Traversal{},
 		loop:      map[string]hclsyntax.Expression{},
 		secretOf:  map[string][]graph.Node{},
 		documents: map[string]*tfBlock{},
+		lookups:   map[string]*tfBlock{},
 		grants:    map[string][]graph.Node{},
+		calls:     map[string]string{},
 	}
 }
 
@@ -287,8 +346,11 @@ func (m *tfModule) add(body *hclsyntax.Body, file string) bool {
 		}
 		block := &tfBlock{name: name, file: file, line: b.TypeRange.Start.Line, body: b.Body}
 		m.blocks[kind] = append(m.blocks[kind], block)
-		if kind == tfDoc {
-			m.documents[tfDoc+"."+name] = block
+		switch kind {
+		case tfDoc:
+			m.documents[kind+"."+name] = block
+		case tfDataSecret, tfDataVersion, tfVersion:
+			m.lookups[kind+"."+name] = block
 		}
 	}
 	return ok
@@ -318,12 +380,16 @@ func (o *tfOutput) link(m *tfModule, address string, secret graph.Node, et graph
 		return false
 	}
 	consumer := graph.Node{
-		ID:    graph.NodeID(graph.NodeConsumer, m.nodeKey(o.repo, address)),
+		ID:    graph.NodeID(graph.NodeConsumer, m.nodeKey(address)),
 		Type:  graph.NodeConsumer,
 		Name:  strings.TrimPrefix(m.dir+"/"+address, "/"),
 		Attrs: map[string]string{"surface": tfSurface, "repo": o.repo, "module": m.dir},
 	}
 	o.add(consumer)
+	o.add(secret) // one that is known only by its name is new
+	if secret.Attrs["module"] != m.dir {
+		ev += ", through module calls"
+	}
 	e := structuralEdge(consumer.ID, secret.ID, et, ev, secret.Name, loc)
 	i, ok := o.edge[e.ID]
 	if !ok {
@@ -338,8 +404,8 @@ func (o *tfOutput) link(m *tfModule, address string, secret graph.Node, et graph
 }
 
 // nodeKey is the canonical key of a block of the module.
-func (m *tfModule) nodeKey(repo, address string) string {
-	return "tf:" + keyPart(repo) + "/" + keyPart(m.dir) + "/" + address
+func (m *tfModule) nodeKey(address string) string {
+	return "tf:" + keyPart(m.repo) + "/" + keyPart(m.dir) + "/" + address
 }
 
 // secretNodes adds the module's secrets, and records what each version of one stands
@@ -349,7 +415,7 @@ func (m *tfModule) secretNodes(out *tfOutput) {
 	for _, b := range m.blocks[tfSecret] {
 		address := tfSecret + "." + b.name
 		n := graph.Node{
-			ID:    graph.NodeID(graph.NodeSecret, m.nodeKey(out.repo, address)),
+			ID:    graph.NodeID(graph.NodeSecret, m.nodeKey(address)),
 			Type:  graph.NodeSecret,
 			Name:  m.text(b.attr("name")),
 			Attrs: map[string]string{"surface": tfSurface, "repo": out.repo, "module": m.dir},
@@ -381,8 +447,11 @@ func (m *tfModule) tasks(out *tfOutput) bool {
 			}
 			address := fmt.Sprintf("%s.%s [%s]", tfTask, b.name, name)
 			for _, s := range asList(container["secrets"]) {
-				entry, _ := s.(map[string]any)
-				for _, from := range asList(entry["valueFrom"]) {
+				values := s // a list that is not written out here, as another module hands it over
+				if entry, ok := s.(map[string]any); ok {
+					values = entry["valueFrom"]
+				}
+				for _, from := range asList(values) {
 					leaf, _ := from.(tfLeaf)
 					for _, secret := range leaf.secrets {
 						if !out.link(m, address, secret, graph.EdgeInjects, "container_definitions.secrets", b.location()) {

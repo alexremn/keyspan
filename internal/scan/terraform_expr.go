@@ -34,6 +34,12 @@ func (m *tfModule) textAt(expr hclsyntax.Expression, depth int) string {
 		if s, ok := literal(e); ok && len(s) <= maxSecretName {
 			return s
 		}
+	case *hclsyntax.ScopeTraversalExpr:
+		if attr, ok := nth(e.Traversal, 1).(hcl.TraverseAttr); ok && e.Traversal.RootName() == "var" {
+			if value, exact := m.entry(m.defaults["var."+attr.Name], e.Traversal[2:], depth); exact {
+				return m.textAt(value, depth+1)
+			}
+		}
 	case *hclsyntax.TemplateExpr:
 		var b strings.Builder
 		for _, part := range e.Parts {
@@ -222,7 +228,7 @@ func (m *tfModule) fromJSON(v any, parts []hclsyntax.Expression, depth int) any 
 }
 
 func (m *tfModule) fromJSONString(s string, parts []hclsyntax.Expression, depth int) any {
-	leaf := tfLeaf{text: s}
+	leaf, arn := tfLeaf{text: s}, s
 	for _, match := range tfMarkRe.FindAllStringSubmatch(s, -1) {
 		i, err := strconv.Atoi(match[1])
 		if err != nil || i >= len(parts) { // not one that jsonData wrote
@@ -232,11 +238,19 @@ func (m *tfModule) fromJSONString(s string, parts []hclsyntax.Expression, depth 
 			return m.dataAt(parts[i], depth)
 		}
 		leaf.secrets = append(leaf.secrets, m.secretsIn(parts[i])...)
-		if text := m.text(parts[i]); text != "" && len(leaf.text) <= maxSecretName {
+		text := m.text(parts[i])
+		if text != "" && len(leaf.text) <= maxSecretName {
 			leaf.text = strings.Replace(leaf.text, match[0], text, 1)
 		} else {
 			leaf.text = ""
 		}
+		if text == "" {
+			text = tfUnknown
+		}
+		if len(arn) <= maxTerraformARN {
+			arn = strings.Replace(arn, match[0], text, 1)
+		}
 	}
+	leaf.secrets = m.addNamed(leaf.secrets, secretInARN(arn))
 	return leaf
 }

@@ -421,6 +421,19 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 	for i := range 6000 {
 		chain[fmt.Sprintf("d%d.tf", i/400)] += fmt.Sprintf("data \"aws_iam_policy_document\" \"d%d\" {\n  for_each = local.o\n  source_policy_documents = [data.aws_iam_policy_document.d%d.json]\n}\n", i, i+1)
 	}
+	var attrs strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&attrs, "x.a%d,", i)
+	}
+	modules := map[string]string{}
+	calls, called := "", ""
+	for i := range 1000 {
+		modules[fmt.Sprintf("f%d/a.tf", i)] = "#"
+		calls += fmt.Sprintf("module \"m%d\" {\n  source = \"./f%d\"\n}\n", i, i)
+		called += fmt.Sprintf("module.m%d,", i)
+	}
+	modules["calls.tf"] = calls
+	modules["r.tf"] = document("f([" + called + attrs.String() + "])")
 	tests := []struct {
 		name  string
 		files map[string]string
@@ -450,6 +463,12 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 			"t.tf": "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = [for x in local.l : local.j]\n}\n",
 		}, false},
 		{"documents in a chain, each for a large object", chain, false},
+		{"many copies of ARNs", map[string]string{
+			"l.tf": "locals {\n  l = [" + strings.Repeat("1,", 30000) + "]\n}\n",
+			"j.tf": "locals {\n  j = f([" + strings.Repeat("\"arn::secretsmanager:::secret:a\",", 1500) + "])\n}\n",
+			"t.tf": "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = [for x in local.l : local.j]\n}\n",
+		}, false},
+		{"many modules beside many names", modules, false},
 		{"loops over loops", map[string]string{"l.tf": "resource \"aws_iam_policy\" \"x\" {\n  policy = jsonencode({ Statement = " + strings.Repeat("[for a in ["+strings.Repeat("1,", 50)+"] : ", 20) + "{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }" + strings.Repeat("]", 20) + " })\n}\n"}, false},
 		{"a local that is itself", map[string]string{"l.tf": "locals {\n  s = local.s\n}\nresource \"aws_secretsmanager_secret\" \"x\" {\n  name = local.s.a.b\n}\n"}, true},
 	}
@@ -463,7 +482,7 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 			secrets, _, warnings := tfScan(t, tt.files)
 
 			runtime.ReadMemStats(&after)
-			if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 1000 {
+			if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 1200 { // each folder is parsed twice
 				t.Errorf("allocated %d MB", used)
 			}
 			if took := time.Since(start); took > 20*time.Second {

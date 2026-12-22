@@ -28,3 +28,9 @@ resource "aws_ecs_task_definition" "app" {
 }]
 JSON
 }
+
+module "job" {
+  source     = "./job"
+  secret_arn = aws_secretsmanager_secret.creds.arn
+  password   = "AKIAIOSFODNN7EXAMPLE"
+}
