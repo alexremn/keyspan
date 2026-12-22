@@ -125,15 +125,16 @@ administrator, whose policy allows every action on everything, is not listed.
 No reader in the list does not mean that nothing reads the secret. keyspan does not
 see:
 
-- administrators, and grants through an ARN with a pattern in the name, such as
-  `app/*`;
+- administrators, AWS managed policies such as `SecretsManagerReadWrite`, and grants
+  through an ARN with a pattern in the name, such as `app/*`;
+- a `*` that the caller of a module hands to it as the resource;
 - what a module from a registry or another repository does with a secret, or a local
   one that gets a whole other module (`s = module.s`);
 - a `data` source whose name comes from the caller of the module, or is not known;
-- in the secret's own policy, a role that is named by its ARN as text, an account or
-  `*`;
+- in the secret's own policy, a role that is named by its ARN as text or comes from
+  another module, an account or `*`;
 - the passwords that Redshift and DocumentDB keep in Secrets Manager, or a database
-  that a module from a registry makes;
+  that a module from a registry makes or that is handed on whole (`db = aws_db_instance.main`);
 - IAM Identity Center permission sets, and the log options of an ECS container;
 - a policy or task made by `templatefile`, `file` or a function other than
   `jsonencode`, `concat`, `flatten`, `sensitive` and `nonsensitive`, or by a template with `%{ if }`.

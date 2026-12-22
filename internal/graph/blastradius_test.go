@@ -420,6 +420,35 @@ func TestAKnownReaderBeatsAGuessedOne(t *testing.T) {
 	}
 }
 
+// TestTheExplanationOfAGuessDoesNotDependOnIDs: IDs change with the label of a repo.
+// Of equally sure ways, one that ends in a known edge wins, then the shortest.
+func TestTheExplanationOfAGuessDoesNotDependOnIDs(t *testing.T) {
+	for i := range 8 { // the order of the two IDs differs between rounds
+		label := string(rune('a' + i))
+		g := New()
+		start, named := brSecret(label+"/start", ""), brSecret(label+"/named", "")
+		both, every := brConsumer(label+"/both"), brConsumer(label+"/every")
+		for _, n := range []Node{start, named, both, every} {
+			g.AddNode(n)
+		}
+		g.AddEdge(brCorrelate(start, named, 0.55))
+		g.AddEdge(brStructural(both, named, EdgeReferences))
+		for _, e := range []Edge{brStructural(both, start, EdgeReferences), brStructural(every, start, EdgeReferences), brStructural(every, named, EdgeReferences)} {
+			e.Confidence = 0.55
+			g.AddEdge(e)
+		}
+
+		hits := brConsumerIDs(g.BlastRadius(start.ID, 0.50))
+
+		if chain := hits[both.ID].Chain; len(chain) != 2 || chain[1].Confidence != 1 {
+			t.Errorf("%s: chain of a reader with an exact grant = %v, want the link and that grant", label, chain)
+		}
+		if chain := hits[every.ID].Chain; len(chain) != 1 {
+			t.Errorf("%s: chain of a reader of every secret = %v, want the direct edge", label, chain)
+		}
+	}
+}
+
 // TestGraphBlastRadiusCollectsOwners follows owned_by from consumer and secret.
 func TestGraphBlastRadiusCollectsOwners(t *testing.T) {
 	g := New()

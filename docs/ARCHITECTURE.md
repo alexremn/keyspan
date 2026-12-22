@@ -220,7 +220,8 @@ was detected as):
    finding's per-database id never decides between scanned secrets.
 2. Collect consumers by following incoming structural edges. A consumer's
    confidence is the lowest of the `correlates` hops and that edge; under
-   `--min-confidence` it is left out.
+   `--min-confidence` it is left out. Of equally sure ways to a consumer, one that
+   ends in a surer edge is shown, then the shortest, then the lowest ids.
 3. Collect owners via outgoing `owned_by` edges: CODEOWNERS owners and the
    Kubernetes namespace. DOT and HTML draw them as dotted lines.
 4. Attach provenance: a consumer's chain is the `correlates` edges from the

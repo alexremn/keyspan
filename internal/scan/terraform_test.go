@@ -308,6 +308,7 @@ func TestTerraformReaders(t *testing.T) {
 		{"task with secrets for each item", task("jsonencode([{ name = \"app\", secrets = [for k, s in { db = aws_secretsmanager_secret.db } : { name = k, valueFrom = s.arn }] }])"), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
 		{"task that is not sensitive", task(`nonsensitive(jsonencode([{ name = "app", secrets = [{ name = "DB", valueFrom = ` + arn + ` }] }]))`), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
 		{"task that is sensitive", task(`sensitive(jsonencode([{ name = "app", secrets = [{ name = "DB", valueFrom = ` + arn + ` }] }]))`), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task with a container name that is sensitive", task(`jsonencode([{ name = sensitive("app"), secrets = [{ name = "DB", valueFrom = sensitive(` + arn + `) }] }])`), []string{"aws_ecs_task_definition.t [0] injects prod/db"}},
 		{"task from a file", task(`file("t.json")`), nil},
 		{"task from a template", task(`templatefile("t.json", { arn = ` + arn + ` })`), nil},
 	}
@@ -346,6 +347,22 @@ func TestTerraformReadersOfAPasswordThatRDSManages(t *testing.T) {
 		{"by a data source", role("data.aws_secretsmanager_secret_version.v.arn") + "data \"aws_secretsmanager_secret_version\" \"v\" {\n  secret_id = " + managed + "[0].secret_arn\n}\n", reads},
 		{"container", "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = jsonencode([{ name = \"app\", secrets = [{ name = \"P\", valueFrom = \"${" + managed + "[0].secret_arn}:password::\" }] }])\n}\n",
 			[]string{"aws_ecs_task_definition.t [app] injects " + managed}},
+		{"of the database for each key", role("aws_db_instance.main[each.key].master_user_secret[0].secret_arn"), reads},
+		{"by an index that is not known", role("aws_db_instance.main[each.key].master_user_secret[count.index].secret_arn"), reads},
+		{"by two splats", role("flatten(aws_db_instance.main[*].master_user_secret[*].secret_arn)"), reads},
+		{"by two old splats", role("aws_db_instance.main.*.master_user_secret.0.secret_arn"), reads},
+		{"of the values of a resource", role("values(aws_db_instance.main)[*].master_user_secret[0].secret_arn"), reads},
+		{"in a loop", role("[for d in aws_db_instance.main : d.master_user_secret[0].secret_arn]"), reads},
+		{"in a loop inside a function", role("compact([for k, d in aws_db_instance.main : d.master_user_secret[0].secret_arn])"), reads},
+		{"in a loop over a splat", role("compact([for u in aws_db_instance.main[*].master_user_secret[0] : u.secret_arn])"), reads},
+		{"beside the endpoint of another", role(`format("%s%s", aws_db_instance.other[each.key].endpoint, aws_db_instance.main[each.key].master_user_secret[0].secret_arn)`) + strings.Replace(tfDatabase, "main", "other", 1), reads},
+		{"of the key for each key", role("aws_db_instance.main[each.key].master_user_secret[0].kms_key_id"), nil},
+		{"of the key by an index that is not known", role("aws_db_instance.main[each.key].master_user_secret[count.index].kms_key_id"), nil},
+		{"of the keys of a splat", role("aws_db_instance.main[*].master_user_secret[0].kms_key_id"), nil},
+		{"of the keys of two splats", role("flatten(aws_db_instance.main[*].master_user_secret[*].kms_key_id)"), nil},
+		{"of the keys in a loop", role("compact([for d in aws_db_instance.main : d.master_user_secret[0].kms_key_id])"), nil},
+		{"of the status", role("aws_db_instance.main[*].master_user_secret[0].secret_status"), nil},
+		{"of the endpoint for each key", role("aws_db_instance.main[each.key].endpoint"), nil},
 		{"of the key only", role(managed + "[0].kms_key_id"), nil},
 		{"of the database", role("aws_db_instance.main.arn"), nil},
 		{"of the endpoint", role("aws_db_instance.main[0].endpoint"), nil},
@@ -411,6 +428,7 @@ func TestTerraformReadersOfEverySecret(t *testing.T) {
 		{"secrets that RDS manages", resource(`"arn:aws:secretsmanager:*:*:secret:rds!*"`), nil},
 		{"another service", resource(`"arn:aws:s3:::*"`), nil},
 		{"any service", resource(`"arn:aws:ssm:*:*:*"`), nil},
+		{"text that is too long for an ARN", resource(`"arn:aws:secretsmanager:` + strings.Repeat("a", maxTerraformARN) + `:*"`), nil},
 		{"part that is not known", resource(`"${var.x}*"`), nil},
 		{"policy that only limits a role", "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = aws_iam_policy.p.arn\n}\nresource \"aws_iam_policy\" \"p\" {\n  policy = jsonencode({ Statement = [{ " + allowRead + ", Resource = \"*\" }] })\n}\n", nil},
 	}
@@ -502,6 +520,18 @@ func TestTerraformReadersThatThePolicyOfASecretNames(t *testing.T) {
 				t.Errorf("links = %q, want %q", links, app)
 			}
 		})
+	}
+}
+
+func TestTerraformADefaultOfEverySecretEndsWhereACallerHandsOverOne(t *testing.T) {
+	for _, def := range []string{`"*"`, `["*"]`} {
+		_, links, _ := tfScan(t, map[string]string{
+			"main.tf":     tfDB + tfOther + tfCall("app", "./app", "arn = aws_secretsmanager_secret.db.arn"),
+			"app/main.tf": strings.Replace(tfReader, `default = ""`, "default = "+def, 1),
+		})
+		if want := []string{"app/aws_iam_role.app references prod/db"}; !slices.Equal(links, want) {
+			t.Errorf("default %s: links = %q, want %q", def, links, want)
+		}
 	}
 }
 
@@ -705,6 +735,11 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 			"t.tf": "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = [for x in local.l : local.j]\n}\n",
 		}, false},
 		{"many modules beside many names", modules, false},
+		{"a long path into a database", map[string]string{
+			"r.tf": tfDatabase,
+			"l.tf": "locals {\n  x = [aws_db_instance.main, q" + strings.Repeat("[(0)].a", 9000) + "]\n}\n",
+			"d.tf": document(strings.Repeat("f(local.x),", 100)),
+		}, true},
 		{"loops over loops", map[string]string{"l.tf": "resource \"aws_iam_policy\" \"x\" {\n  policy = jsonencode({ Statement = " + strings.Repeat("[for a in ["+strings.Repeat("1,", 50)+"] : ", 20) + "{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }" + strings.Repeat("]", 20) + " })\n}\n"}, false},
 		{"a local that is itself", map[string]string{"l.tf": "locals {\n  s = local.s\n}\nresource \"aws_secretsmanager_secret\" \"x\" {\n  name = local.s.a.b\n}\n"}, true},
 	}

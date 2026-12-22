@@ -14,7 +14,6 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/zclconf/go-cty/cty"
 
 	"github.com/alexremn/keyspan/internal/graph"
 )
@@ -31,12 +30,6 @@ const (
 
 	tfSecretPolicy = "aws_secretsmanager_secret_policy"
 )
-
-// tfDatabases are the resources whose password RDS can keep in a secret of its own,
-// which tfManagedSecret refers to.
-var tfDatabases = []string{"aws_db_instance", "aws_rds_cluster"}
-
-const tfManagedSecret = "master_user_secret"
 
 // Limits on untrusted Terraform.
 const (
@@ -79,7 +72,7 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 	if err != nil {
 		return nil, nil, err
 	}
-	out := &tfOutput{repo: s.opts.Repo, seen: map[string]bool{}, edge: map[string]int{}, every: map[string]tfEveryReader{}}
+	out := &tfOutput{repo: s.opts.Repo, seen: map[string]bool{}, edge: map[string]int{}, every: map[string]tfEveryReader{}, who: map[string]graph.Node{}}
 	dirs := slices.Sorted(maps.Keys(folders))
 	known := map[string]bool{}
 	for _, dir := range dirs {
@@ -380,12 +373,13 @@ type tfOutput struct {
 	edge  map[string]int  // the index of an edge, by ID
 	links int
 	every map[string]tfEveryReader // who may read every secret, by consumer and policy
+	who   map[string]graph.Node    // the consumers of every, by ID
 	cut   bool                     // there was no room for all of every
 }
 
 // tfEveryReader is a consumer that a policy lets read every secret.
 type tfEveryReader struct {
-	consumer graph.Node
+	consumer string // its ID
 	policy   string
 	at       graph.Location
 }
@@ -439,13 +433,16 @@ func (o *tfOutput) readsEvery(m *tfModule, address, policy string, loc graph.Loc
 	if !m.spend(tfStepCost) {
 		return false
 	}
-	r := tfEveryReader{consumer: m.consumer(address), policy: policy, at: loc}
-	key := r.consumer.ID + policy
+	consumer := m.consumer(address)
+	key := consumer.ID + policy
 	if _, ok := o.every[key]; !ok && len(o.every) == maxTerraformLinks {
 		o.cut = true
 		return true // the other folders can still have exact links
 	}
-	o.every[key] = r
+	if _, ok := o.who[consumer.ID]; !ok { // a consumer can have many policies
+		o.who[consumer.ID] = consumer
+	}
+	o.every[key] = tfEveryReader{consumer: consumer.ID, policy: policy, at: loc}
 	return true
 }
 
@@ -467,8 +464,8 @@ func (o *tfOutput) linkEvery() bool {
 				return false
 			}
 			o.links++
-			o.add(r.consumer)
-			e := structuralEdge(r.consumer.ID, secret.ID, graph.EdgeReferences, r.policy+", allows every secret", secret.Name, r.at)
+			o.add(o.who[r.consumer])
+			e := structuralEdge(r.consumer, secret.ID, graph.EdgeReferences, r.policy+", allows every secret", secret.Name, r.at)
 			e.Confidence = graph.ConfNameMatch
 			o.addEdge(e)
 		}
@@ -527,16 +524,6 @@ func (m *tfModule) secretNodes(out *tfOutput) {
 		m.secretOf[address] = slices.Clone(secrets[:min(len(secrets), maxVersionSecrets)])
 		return true
 	})
-}
-
-// isSet reports whether a flag can be true: it is there, and not written as false or
-// null.
-func isSet(flag hclsyntax.Expression) bool {
-	if flag == nil {
-		return false
-	}
-	l, ok := unwrap(flag).(*hclsyntax.LiteralValueExpr)
-	return !ok || !l.Val.IsNull() && !l.Val.RawEquals(cty.False)
 }
 
 // tasks links each container of an ECS task to the secrets it gets, and reports

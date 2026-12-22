@@ -181,6 +181,14 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 		}
 	}
 	found, looked := map[string]bool{}, map[string]bool{}
+	var last hclsyntax.Expression // what inLast is about
+	var inLast map[string]bool
+	passwords := func(e hclsyntax.Expression) map[string]bool {
+		if e != last {
+			last, inLast = e, m.passwordsIn(e)
+		}
+		return inLast
+	}
 	m.follow(expr, func(e hclsyntax.Expression) {
 		_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics {
 			if t, ok := n.(*hclsyntax.TemplateExpr); ok { // any string in quotes is one
@@ -196,7 +204,7 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 			}
 		}
 		for _, kind := range tfDatabases {
-			if a := blockAddress(t, kind); m.secretOf[a] != nil && !found[a] && m.namesPassword(e, t[2:]) {
+			if a := blockAddress(t, kind); m.secretOf[a] != nil && !found[a] && passwords(e)[a] {
 				found[a] = true
 				secrets = append(secrets, m.secretOf[a]...)
 			}
@@ -222,21 +230,6 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 		secrets = unique(secrets)
 	}
 	return secrets, ports
-}
-
-// namesPassword reports whether steps, which e takes from a database, lead to the
-// secret with its password. Its other attributes, such as the endpoint, do not.
-func (m *tfModule) namesPassword(e hclsyntax.Expression, steps hcl.Traversal) bool {
-	var names []string
-	for _, step := range steps {
-		if attr, ok := step.(hcl.TraverseAttr); ok {
-			names = append(names, attr.Name)
-		}
-	}
-	if len(names) == 0 { // as in aws_db_instance.x[*].master_user_secret
-		return slices.Contains(m.namesIn(e), tfManagedSecret)
-	}
-	return names[0] == tfManagedSecret && (len(names) == 1 || names[1] == "secret_arn")
 }
 
 // lookup adds the secret that a data block, or a version of a secret, names, and

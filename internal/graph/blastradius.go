@@ -348,7 +348,7 @@ func (g *Graph) collectConsumers(cluster map[string]*reach, minConfidence float6
 			if conf < minConfidence {
 				continue
 			}
-			if kept, seen := hits[cnode.ID]; seen && !beats(conf, e, kept) {
+			if kept, seen := hits[cnode.ID]; seen && !beats(conf, r, e, kept) {
 				continue
 			}
 			hits[cnode.ID] = &ConsumerHit{
@@ -377,14 +377,21 @@ func (g *Graph) collectConsumers(cluster map[string]*reach, minConfidence float6
 	return out
 }
 
-// beats reports whether reaching a consumer by structural edge e at confidence
-// conf is better than the hit kept so far: a higher confidence, then a lower
-// secret ID, then a lower edge ID.
-func beats(conf float64, e Edge, kept *ConsumerHit) bool {
+// beats reports whether reaching a consumer through r and structural edge e, at
+// confidence conf, is better than the hit kept so far: a higher confidence, then an
+// edge that is surer itself, then fewer links, then a lower secret ID, then a lower
+// edge ID. The IDs come last, as they change with the label of a repository.
+func beats(conf float64, r *reach, e Edge, kept *ConsumerHit) bool {
 	if conf != kept.Confidence {
 		return conf > kept.Confidence
 	}
 	last := kept.Chain[len(kept.Chain)-1]
+	if e.Confidence != last.Confidence {
+		return e.Confidence > last.Confidence
+	}
+	if links := len(r.path()); links != len(kept.Chain)-1 {
+		return links < len(kept.Chain)-1
+	}
 	if e.Dst != last.Dst {
 		return e.Dst < last.Dst
 	}
