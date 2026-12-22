@@ -14,6 +14,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 
 	"github.com/alexremn/keyspan/internal/graph"
 )
@@ -27,6 +28,12 @@ const (
 	tfTask    = "aws_ecs_task_definition"
 	tfDoc     = "data.aws_iam_policy_document"
 )
+
+// tfDatabases are the resources whose password RDS can keep in a secret of its own,
+// which tfManagedSecret refers to.
+var tfDatabases = []string{"aws_db_instance", "aws_rds_cluster"}
+
+const tfManagedSecret = "master_user_secret"
 
 // Limits on untrusted Terraform.
 const (
@@ -279,7 +286,8 @@ type tfModule struct {
 	// loop has what "each.value", "<iterator>.value" or the variable of a for
 	// stands for in the round that is being read.
 	loop map[string]hclsyntax.Expression
-	// secretOf has the secrets a secret or a version of it stands for, by address.
+	// secretOf has the secrets that a secret, a version of it or a database stands for,
+	// by address.
 	secretOf  map[string][]graph.Node
 	documents map[string]*tfBlock     // the policy documents, by address
 	lookups   map[string]*tfBlock     // the blocks that only name a secret, by address
@@ -408,16 +416,15 @@ func (m *tfModule) nodeKey(address string) string {
 	return "tf:" + keyPart(m.repo) + "/" + keyPart(m.dir) + "/" + address
 }
 
-// secretNodes adds the module's secrets, and records what each version of one stands
-// for. A secret whose name is not known offline is called by its address, which other
+// secretNodes adds the module's secrets, also those that RDS makes for a database,
+// and records what each version of one stands for. A secret whose name is not known offline is called by its address, which other
 // modules use too, so name-match skips it.
 func (m *tfModule) secretNodes(out *tfOutput) {
-	for _, b := range m.blocks[tfSecret] {
-		address := tfSecret + "." + b.name
+	add := func(block, address, name string) {
 		n := graph.Node{
 			ID:    graph.NodeID(graph.NodeSecret, m.nodeKey(address)),
 			Type:  graph.NodeSecret,
-			Name:  m.text(b.attr("name")),
+			Name:  name,
 			Attrs: map[string]string{"surface": tfSurface, "repo": out.repo, "module": m.dir},
 		}
 		if n.Name == "" {
@@ -425,7 +432,19 @@ func (m *tfModule) secretNodes(out *tfOutput) {
 			n.Attrs["unnamed"] = "true"
 		}
 		out.add(n)
-		m.secretOf[address] = []graph.Node{n}
+		m.secretOf[block] = []graph.Node{n}
+	}
+	for _, b := range m.blocks[tfSecret] {
+		address := tfSecret + "." + b.name
+		add(address, address, m.text(b.attr("name")))
+	}
+	for _, kind := range tfDatabases {
+		for _, b := range m.blocks[kind] {
+			if isSet(b.attr("manage_master_user_password")) {
+				address := kind + "." + b.name
+				add(address, address+"."+tfManagedSecret, "") // AWS picks its name
+			}
+		}
 	}
 	m.each(tfVersion, func(b *tfBlock) bool { // its arn is the secret's
 		address := tfVersion + "." + b.name
@@ -433,6 +452,13 @@ func (m *tfModule) secretNodes(out *tfOutput) {
 		m.secretOf[address] = slices.Clone(secrets[:min(len(secrets), maxVersionSecrets)])
 		return true
 	})
+}
+
+// isSet reports whether a flag can be true: it is there, and not written as false or
+// null.
+func isSet(flag hclsyntax.Expression) bool {
+	l, ok := unwrap(flag).(*hclsyntax.LiteralValueExpr)
+	return flag != nil && !(ok && (l.Val.IsNull() || l.Val.RawEquals(cty.False)))
 }
 
 // tasks links each container of an ECS task to the secrets it gets, and reports

@@ -50,6 +50,10 @@ func TestTerraformFollowsSecretsThroughModules(t *testing.T) {
 			"s/main.tf": tfCreator, "app/main.tf": tfCall("s", "../s") + strings.Replace(tfReader, "var.arn", "module.s.arn", 1)}, []string{app}},
 		{"from one module to another", map[string]string{
 			"main.tf": tfCall("s", "./s") + tfCall("app", "./app", "arn = module.s.arn"), "s/main.tf": tfCreator, "app/main.tf": tfReader}, []string{app}},
+		{"password that RDS manages", map[string]string{
+			"main.tf":     tfCall("s", "./s") + tfCall("app", "./app", "arn = module.s.arn"),
+			"s/main.tf":   tfDatabase + "output \"arn\" {\n  value = aws_db_instance.main.master_user_secret[0].secret_arn\n}\n",
+			"app/main.tf": tfReader}, []string{"app/aws_iam_role.app references aws_db_instance.main.master_user_secret"}},
 		{"through two levels", map[string]string{
 			"main.tf":     tfCall("s", "./s") + tfCall("mid", "./mid", "secret = module.s.arn"),
 			"s/main.tf":   tfCreator,
