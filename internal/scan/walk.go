@@ -4,6 +4,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -53,7 +54,8 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 			name = d.Name()
 		}
 		if !match(name) {
-			if isUnread[rel] && !isLeftOut(rel) {
+			// The scanner of a file with this name warns of it.
+			if isUnread[rel] && !isLeftOut(rel) && !isYAMLPath(name) && !isTerraformPath(name) {
 				links = append(links, rel)
 			}
 			return nil
@@ -68,31 +70,49 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 	if err != nil {
 		return err
 	}
-	for _, rel := range links {
-		target, err := os.Readlink(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil || rel == "." || mayLeadToFolder(rel, target, isUnread) {
+	for i, rel := range links {
+		if i == maxLinks {
+			opts.warn(".", fmt.Sprintf("over %d symbolic links; the rest are ignored", maxLinks))
+			break
+		}
+		if rel == "." || mayLeadToFolder(root, rel, isUnread) {
 			opts.warn(rel, "a link that may lead to a folder is not followed")
 		}
 	}
 	return nil
 }
 
-// maxLinkPath bounds the work for a link, as the repository chooses where it leads.
-const maxLinkPath = 512
+// The repository chooses how many links it has, and where. These bound the work for
+// all of them, and for one: the bytes of its path and its text.
+const (
+	maxLinks    = 5000
+	maxLinkPath = 512
+)
 
-// mayLeadToFolder reports whether the link at rel, whose text is target, may lead to
-// a folder, given isUnread of the folders and links under the root. It never looks
+// mayLeadToFolder reports whether the link at rel may lead to a folder, given isUnread
+// of the folders and links under root. It reads only the link's text, and never looks
 // the target up: that can be slow, and reach any place on the machine or its network.
-func mayLeadToFolder(rel, target string, isUnread map[string]bool) bool {
-	target = filepath.ToSlash(target)
-	if strings.HasPrefix(target, "/") || filepath.VolumeName(target) != "" {
+func mayLeadToFolder(root, rel string, isUnread map[string]bool) bool {
+	if len(rel) > maxLinkPath {
 		return true
 	}
-	if strings.Contains(strings.TrimLeft(target, "./"), "..") { // x/../y depends on where x leads
+	target, err := os.Readlink(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
 		return true
+	}
+	target = filepath.ToSlash(target)
+	if len(rel)+len(target) > maxLinkPath || strings.HasPrefix(target, "/") || filepath.VolumeName(target) != "" {
+		return true
+	}
+	named := false
+	for step := range strings.SplitSeq(target, "/") {
+		if step == ".." && named { // x/../y depends on where x leads
+			return true
+		}
+		named = named || step != "" && step != "." && step != ".."
 	}
 	to := path.Join(path.Dir(rel), target)
-	if to == ".." || strings.HasPrefix(to, "../") || len(to) > maxLinkPath {
+	if to == ".." || strings.HasPrefix(to, "../") {
 		return true
 	}
 	if to == rel {

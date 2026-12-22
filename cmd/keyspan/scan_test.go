@@ -227,6 +227,7 @@ func TestScanCommandSkipsSymlinksAndKeepsScanning(t *testing.T) {
 		".github/workflows/dir.yml":      "../../k8s/sub",
 		"k8s/dangling.yaml":              "nowhere.yaml",
 		"k8s/dir.yaml":                   "sub",
+		"k8s/shared.tf":                  "../../shared.tf",
 	}
 	for link, target := range links {
 		if err := os.Symlink(target, filepath.Join(repo, link)); err != nil {
@@ -246,6 +247,9 @@ func TestScanCommandSkipsSymlinksAndKeepsScanning(t *testing.T) {
 		if n := strings.Count(stderr, want); n != 1 {
 			t.Errorf("%q warned %d times, want 1; stderr = %q", link, n, stderr)
 		}
+	}
+	if n := strings.Count(stderr, "keyspan: warning: "); n != len(links) {
+		t.Errorf("%d warnings, want one per link; stderr = %q", n, stderr)
 	}
 }
 
