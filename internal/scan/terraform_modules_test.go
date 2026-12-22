@@ -264,6 +264,44 @@ func TestTerraformPermissionsBoundariesOfOtherModules(t *testing.T) {
     }
   }
 }`), []string{listed}},
+		{"limits a role and has its statements in another", text(`resource "aws_iam_role_policy" "x" {
+  policy = jsonencode({ Statement = jsondecode(module.p.text).Statement })
+}`), []string{listed}},
+		{"limits a role and is the text of another between lines", text(`resource "aws_iam_role_policy" "x" {
+  policy = <<EOF
+${module.p.text}
+EOF
+}`), []string{listed}},
+		{"limits a role and gives its text by a value of a role", text(`resource "aws_iam_role" "x" {
+  for_each = { a = module.p.text }
+  inline_policy {
+    policy = each.value
+  }
+}`), []string{listed}},
+		{"limits a role and gives its text by a key", text(`resource "aws_iam_role_policy" "x" {
+  for_each = toset([module.p.text])
+  policy   = each.key
+}`), []string{listed}},
+		{"limits a role and gives its text by a key of a role", text(`resource "aws_iam_role" "x" {
+  for_each = toset([module.p.text])
+  inline_policy {
+    policy = each.key
+  }
+}`), []string{listed}},
+		{"limits a role and gives its text by a key of a block", text(`resource "aws_iam_role" "x" {
+  dynamic "inline_policy" {
+    for_each = toset([module.p.text])
+    iterator = it
+    content {
+      policy = it.key
+    }
+  }
+}`), []string{listed}},
+		{"limits a role and must limit others by a template", used(`resource "aws_iam_role_policy" "x" {
+  policy = <<EOF
+{ "Statement": [{ "Effect": "Allow", "Action": "iam:CreateRole", "Resource": "*", "Condition": { "StringEquals": { "iam:PermissionsBoundary": "${module.p.arn}" } } }] }
+EOF
+}`), nil},
 		{"limits a role and must limit others by JSON", used(`resource "aws_iam_role_policy" "x" {
   policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "iam:CreateRole", Resource = "*", Condition = { StringEquals = { "iam:PermissionsBoundary" = module.p.arn } } }] })
 }`), nil},
