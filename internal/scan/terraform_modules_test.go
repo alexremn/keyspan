@@ -181,6 +181,11 @@ func TestTerraformPermissionsBoundariesOfOtherModules(t *testing.T) {
 	used := func(more string) map[string]string {
 		return map[string]string{"main.tf": call + limits + more + "\n", "p/main.tf": module}
 	}
+	text := func(more string) map[string]string {
+		files := used(more)
+		files["p/main.tf"] += "output \"text\" {\n  value = aws_iam_policy.p.policy\n}\n"
+		return files
+	}
 	tests := []struct {
 		name  string
 		files map[string]string
@@ -231,6 +236,40 @@ func TestTerraformPermissionsBoundariesOfOtherModules(t *testing.T) {
   for_each            = { (module.p.arn) = 1 }
   managed_policy_arns = [each.key]
 }`), []string{listed}},
+		{"limits a role by an entry of the merged outputs of two modules", map[string]string{"p/main.tf": module, "q/main.tf": tfDB + policy("q") + output("aws_iam_policy.q.arn"), "main.tf": call + tfCall("q", "./q") + "locals {\n  x = merge({ limit = module.q.arn }, { app = module.p.arn })\n}\n" + "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = local.x[\"limit\"]\n}\n"}, []string{listed, "q/aws_iam_policy.q references prod/db"}},
+		{"limits a role by an element of the outputs of two modules", map[string]string{"p/main.tf": module, "q/main.tf": tfDB + policy("q") + output("aws_iam_policy.q.arn"), "main.tf": call + tfCall("q", "./q") + "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = element([module.p.arn, module.q.arn], 1)\n}\n"}, []string{listed, "q/aws_iam_policy.q references prod/db"}},
+		{"limits a role by a merged variable", map[string]string{"p/main.tf": module, "q/main.tf": tfDB + policy("q") + output("aws_iam_policy.q.arn"), "main.tf": call + tfCall("q", "./q") + tfCall("app", "./app", "in = merge({ limit = module.q.arn }, { app = module.p.arn })"),
+			"app/main.tf": "variable \"in\" {}\n" + "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = var.in.limit\n}\n"}, []string{listed, "q/aws_iam_policy.q references prod/db"}},
+		{"limits a role by an entry beside one whose key is not known", map[string]string{"p/main.tf": module, "q/main.tf": tfDB + policy("q") + output("aws_iam_policy.q.arn"), "main.tf": call + tfCall("q", "./q") + tfCall("app", "./app", "in = { limit = module.q.arn, (var.k) = module.p.arn }"),
+			"app/main.tf": "variable \"in\" {}\n" + "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = var.in.limit\n}\n"}, []string{listed}},
+		{"limits a role by an entry that goes through two modules", map[string]string{"p/main.tf": module, "main.tf": call + tfCall("a", "./a", "in = { limit = module.p.arn }"),
+			"a/main.tf": "variable \"in\" {}\n" + tfCall("b", "../b", "in = var.in"), "b/main.tf": "variable \"in\" {}\n" + "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = var.in.limit\n}\n"}, nil},
+		{"limits a role by an entry of an output whose keys are not known", map[string]string{"main.tf": call + strings.Replace(limits, "p.arn", "p.arn.limit", 1),
+			"p/main.tf": tfDB + policy("p") + policy("q") + output("{\n    (var.a) = aws_iam_policy.p.arn\n    (var.b) = aws_iam_policy.q.arn\n  }")}, []string{listed, "p/aws_iam_policy.q references prod/db"}},
+		{"limits a role and leaves a module that its own example calls", map[string]string{"main.tf": call + limits + "output \"policy\" {\n  value = module.p.arn\n}\n", "p/main.tf": module,
+			"examples/basic/main.tf": tfCall("x", "../..")}, []string{listed}},
+		{"limits a role and leaves a module in a folder that its own example calls", map[string]string{"m/main.tf": call + limits + "output \"policy\" {\n  value = module.p.arn\n}\n", "m/p/main.tf": module,
+			"m/examples/basic/main.tf": tfCall("x", "../..")}, []string{"m/" + listed}},
+		{"limits a role and gives another its text", text(`resource "aws_iam_role_policy" "x" {
+  policy = module.p.text
+}`), []string{listed}},
+		{"limits a role and is a part of another", text(`data "aws_iam_policy_document" "x" {
+  source_policy_documents = [module.p.text]
+}`), []string{listed}},
+		{"limits a role and gives another its text in a block", text(`resource "aws_iam_role" "x" {
+  dynamic "inline_policy" {
+    for_each = [module.p.text]
+    content {
+      policy = inline_policy.value
+    }
+  }
+}`), []string{listed}},
+		{"limits a role and must limit others by JSON", used(`resource "aws_iam_role_policy" "x" {
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "iam:CreateRole", Resource = "*", Condition = { StringEquals = { "iam:PermissionsBoundary" = module.p.arn } } }] })
+}`), nil},
+		{"limits a role that others are counted by", used(`resource "terraform_data" "d" {
+  count = module.p.arn == null ? 1 : 0
+}`), nil},
 		{"limits the roles of a map, which also has another", map[string]string{"main.tf": tfDB + policy("limit") + policy("p") + tfCall("roles", "./roles", "roles = { api = { boundary = aws_iam_policy.limit.arn, policies = [aws_iam_policy.p.arn] } }"),
 			"roles/main.tf": "variable \"roles\" {}\nresource \"aws_iam_role\" \"r\" {\n  for_each = var.roles\n  permissions_boundary = each.value.boundary\n}\n"}, []string{"aws_iam_policy.limit references prod/db", "aws_iam_policy.p references prod/db"}},
 		{"limits a role by an entry that is not known", map[string]string{"main.tf": call + strings.Replace(limits, "p.arn", "p.arn[var.k]", 1),
@@ -280,6 +319,26 @@ func TestTerraformPermissionsBoundariesOfOtherModules(t *testing.T) {
 				t.Errorf("warnings = %q", warnings)
 			}
 		})
+	}
+}
+
+func TestTerraformPoliciesLeaveWorkForSecrets(t *testing.T) {
+	var main, policies strings.Builder
+	for i := range 120 {
+		fmt.Fprintf(&main, "resource \"aws_iam_policy\" \"p%d\" {}\n", i)
+		fmt.Fprintf(&policies, "aws_iam_policy.p%d.arn,", i)
+		main.WriteString(tfCall(fmt.Sprintf("m%d", i), "../m", "for_each = local.each", "policies = local.all"))
+	}
+	files := map[string]string{
+		"a/main.tf": tfDB + main.String() + tfCall("z", "../z", "arn = aws_secretsmanager_secret.db.arn"),
+		"a/l.tf":    "locals {\n  all  = [" + policies.String() + "]\n  each = [" + strings.Repeat("1,", 20) + "]\n}\n",
+		"m/main.tf": "variable \"policies\" {}\n", "z/main.tf": tfReader,
+	}
+
+	_, links, warnings := tfScan(t, files)
+
+	if !slices.Equal(links, []string{"z/aws_iam_role.app references prod/db"}) || len(warnings) > 0 {
+		t.Errorf("links = %q, warnings = %q; want the reader and none", links, warnings)
 	}
 }
 

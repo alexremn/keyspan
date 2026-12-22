@@ -33,8 +33,9 @@ Each stage is a package with one responsibility and a typed boundary:
   is attached to, else the policy itself, or the document when it is handed to a
   module or an output. A permissions boundary grants nothing: a policy that is
   one in any module is left out, unless something else refers to it, such as an
-  attachment, another resource or an output that no module of the scan reads. It
-  is listed when that is not known, as after a file that was skipped. A statement with
+  attachment, another resource or an output of a folder that no module outside it
+  calls. It is listed when that is not known, as after a file that was skipped, or
+  when a boundary can be one of several policies. A statement with
   principals counts only in the policy of a secret, where the consumers are the
   roles and users of the folder that it names. A policy that allows an action of
   Secrets Manager on every secret (`*`) is linked to all Terraform secrets under

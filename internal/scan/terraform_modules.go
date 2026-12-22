@@ -39,6 +39,7 @@ type tfFlow struct {
 	secrets []graph.Node
 	from    []tfPort
 	same    bool // it is all of from[0], so an entry of one is that entry of the other
+	unsure  bool // it is an entry whose key is not known
 	// policies are of the folder the expression is in, or tfWholeModule.
 	policies []tfPort
 }
@@ -123,6 +124,7 @@ func (m *tfModule) flow(flows *tfFlows, port tfPort, expr hclsyntax.Expression) 
 	}
 	for _, item := range object.Items {
 		f := tfFlow{key: m.key(item.KeyExpr, 0)}
+		f.unsure = f.key == ""
 		f.secrets, f.from, f.policies = m.origins(item.ValueExpr)
 		if !m.addFlow(flows, port, f) {
 			return false
@@ -145,7 +147,7 @@ func (m *tfModule) addFlow(flows *tfFlows, port tfPort, f tfFlow) bool {
 		return false
 	}
 	flows.into[port] = append(flows.into[port], f)
-	return m.spend(tfStepCost * (n + len(f.policies)))
+	return m.spend(tfStepCost * max(n, 1))
 }
 
 // port returns the port that t reads, and whether t is all of it. It is the zero
@@ -193,7 +195,7 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 		}
 	}
 	addPolicy := func(p tfPort) {
-		if !seen[p] && m.spend(tfStepCost) {
+		if !seen[p] { // the reference to it is paid for, and secrets need the work
 			seen[p] = true
 			policies = append(policies, p)
 		}
