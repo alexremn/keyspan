@@ -108,7 +108,7 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 		}
 	}
 
-	flows.policies.settle(flows)
+	flows.policies.settle()
 
 	tooManyLinks := fmt.Sprintf("over %d readers of secrets in this scan; the rest are ignored", maxTerraformLinks)
 	// A folder is parsed again, as all of them do not fit in memory.
@@ -306,6 +306,7 @@ type tfModule struct {
 	calls     map[string]string   // the folders of the modules it calls, by name
 	flows     *tfFlows            // nil in the first pass
 	skipped   bool                // a part of its files was not read
+	onlyTexts bool                // see grantText
 }
 
 func newTFModule(repo, dir string, work *int) *tfModule {

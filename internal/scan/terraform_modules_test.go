@@ -181,6 +181,7 @@ func TestTerraformPermissionsBoundariesOfOtherModules(t *testing.T) {
 	used := func(more string) map[string]string {
 		return map[string]string{"main.tf": call + limits + more + "\n", "p/main.tf": module}
 	}
+	own := strings.Replace(limits, "module.p", "aws_iam_policy.p", 1)
 	text := func(more string) map[string]string {
 		files := used(more)
 		files["p/main.tf"] += "output \"text\" {\n  value = aws_iam_policy.p.policy\n}\n"
@@ -267,6 +268,54 @@ func TestTerraformPermissionsBoundariesOfOtherModules(t *testing.T) {
 		{"limits a role and has its statements in another", text(`resource "aws_iam_role_policy" "x" {
   policy = jsonencode({ Statement = jsondecode(module.p.text).Statement })
 }`), []string{listed}},
+		{"is a boundary that a template names", map[string]string{"main.tf": tfDB + policy("p") + own + `resource "aws_iam_role_policy" "x" {
+  policy = templatefile("dev.json", { arn = aws_iam_policy.p.arn })
+}`}, nil},
+		{"is a boundary beside values from a file", map[string]string{"main.tf": tfDB + policy("p") + own + `locals {
+  roles = { for k, v in yamldecode(file("r.yaml")) : k => merge(v, { boundary = aws_iam_policy.p.arn }) }
+}
+resource "aws_iam_role" "x" {
+  for_each             = local.roles
+  permissions_boundary = each.value.boundary
+}`}, nil},
+		{"is a boundary that a choice of texts names", map[string]string{"main.tf": tfDB + policy("p") + own + `resource "aws_iam_role_policy" "x" {
+  policy = var.x ? jsonencode({ C = aws_iam_policy.p[0].arn }) : jsonencode({ D = aws_iam_policy.p.id })
+}`}, nil},
+		{"is a boundary that a template with a condition names", map[string]string{"main.tf": tfDB + policy("p") + own + `resource "aws_iam_role_policy" "x" {
+  policy = <<EOF
+%{ if var.x }{ "Statement": [{ "Resource": "${aws_iam_policy.p.arn}" }] }%{ endif }
+EOF
+}`}, nil},
+		{"is a boundary whose text a template has", map[string]string{"main.tf": tfDB + policy("p") + own + `resource "aws_iam_role_policy" "x" {
+  policy = templatefile("dev.json", { arn = aws_iam_policy.p.arn, text = aws_iam_policy.p.policy })
+}`}, []string{"aws_iam_policy.p references prod/db"}},
+		{"is a boundary that is decoded in a block", map[string]string{"main.tf": tfDB + policy("p") + own + `resource "terraform_data" "x" {
+}
+data "aws_iam_policy_document" "x" {
+  dynamic "statement" {
+    for_each = yamldecode(aws_iam_policy.p.policy).Statement
+    content {
+      actions = statement.value.Action
+    }
+  }
+}`}, []string{"aws_iam_policy.p references prod/db"}},
+		{"limits a role beside a resource called key", used(`module "x" {
+  source               = "a/b/c"
+  for_each             = toset([module.p.arn])
+  permissions_boundary = each.value
+  kms                  = aws_kms_key.key.arn
+}`), nil},
+		{"limits a role and gives its text by a key of a block in a loop", text(`resource "aws_iam_role" "x" {
+  for_each = { a = { t = [module.p.text] } }
+  dynamic "inline_policy" {
+    for_each = toset(each.value.t)
+    content {
+      policy = inline_policy.key
+    }
+  }
+}`), []string{listed}},
+		{"limits a role and leaves a module that one with a longer name calls", map[string]string{"m/main.tf": call + limits + "output \"policy\" {\n  value = module.p.arn\n}\n", "m/p/main.tf": module,
+			"m-live/main.tf": tfCall("x", "../m")}, nil},
 		{"limits a role and has its statements in a local", text(`locals {
   base = merge({ Statement = [] }, jsondecode(module.p.text))
 }
@@ -409,6 +458,31 @@ func TestTerraformPoliciesLeaveWorkForSecrets(t *testing.T) {
 	_, links, warnings := tfScan(t, files)
 
 	if !slices.Equal(links, []string{"z/aws_iam_role.app references prod/db"}) || len(warnings) > 0 {
+		t.Errorf("links = %q, warnings = %q; want the reader and none", links, warnings)
+	}
+}
+
+func TestTerraformPoliciesLeaveWorkForTheSecretsOfAModule(t *testing.T) {
+	var main, entries, reads strings.Builder
+	for i := range 49 {
+		fmt.Fprintf(&main, "resource \"aws_iam_policy\" \"p%d\" {}\n", i)
+		fmt.Fprintf(&entries, "k%d = aws_iam_policy.p%d.arn,", i, i)
+	}
+	for i := range 50 {
+		main.WriteString(tfCall(fmt.Sprintf("m%d", i), "../m", "for_each = local.each", "policies = local.all", "arn = aws_secretsmanager_secret.db.arn"))
+	}
+	for i := range 12 {
+		fmt.Fprintf(&reads, "var.policies.k%d,", i)
+	}
+	files := map[string]string{
+		"a/main.tf": tfDB + main.String(),
+		"a/l.tf":    "locals {\n  all  = {" + entries.String() + "}\n  each = [" + strings.Repeat("1,", 20) + "]\n}\n",
+		"m/main.tf": "variable \"policies\" {}\nvariable \"arn\" {}\nresource \"aws_iam_role_policy\" \"r\" {\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:GetSecretValue\", Resource = [" + reads.String() + "var.arn] }] })\n}\n",
+	}
+
+	_, links, warnings := tfScan(t, files)
+
+	if !slices.Equal(links, []string{"m/aws_iam_role_policy.r references prod/db"}) || len(warnings) > 0 {
 		t.Errorf("links = %q, warnings = %q; want the reader and none", links, warnings)
 	}
 }

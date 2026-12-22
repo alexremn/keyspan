@@ -146,7 +146,10 @@ func (m *tfModule) addFlow(flows *tfFlows, port tfPort, f tfFlow) bool {
 	if flows.size += n; flows.size > maxTerraformFlows {
 		return false
 	}
-	flows.into[port] = append(flows.into[port], f)
+	flows.policies.into[port] = append(flows.policies.into[port], f)
+	if n > 0 { // the search for secrets need not read the others
+		flows.into[port] = append(flows.into[port], f)
+	}
 	return m.spend(tfStepCost * max(n, 1))
 }
 
@@ -235,7 +238,9 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 			}
 		}
 		if a := blockAddress(t, tfPolicy); a != "" {
-			addPolicy(tfPort{folder: m.dir, name: a})
+			if !m.onlyTexts || !isNamed(t) {
+				addPolicy(tfPort{folder: m.dir, name: a})
+			}
 			return nil
 		}
 		if t.RootName() == "module" && !hasOutput(t) {
