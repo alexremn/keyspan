@@ -5,7 +5,6 @@ package scan
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -149,29 +148,104 @@ func TestK8sScannerLimitsTheMountsOfAHostileManifest(t *testing.T) {
 
 func TestK8sScannerSkipsNamesKubernetesRefuses(t *testing.T) {
 	long, longest := strings.Repeat("x", 254), strings.Repeat("y", 253)
-	pod := func(name, ns, secret string) string {
-		return "---\nkind: Pod\nmetadata: {name: " + name + ", namespace: " + ns + "}\n" +
-			"spec: {containers: [{name: c, envFrom: [{secretRef: {name: " + secret + "}}, {secretRef: {name: ok}}]}]}\n"
+	pod := func(name, ns, container, rest string) string {
+		return "kind: Pod\nmetadata: {name: " + name + ", namespace: " + ns + "}\n" +
+			"spec: {containers: [{name: " + container + ", envFrom: [{secretRef: {name: ok}}]}]" + rest + "}\n"
 	}
-	dir := t.TempDir()
-	writeK8sFile(t, dir, "m.yaml", pod("a", "n", long)+pod(long, "n", "s1")+pod("b", long, "s2")+pod("c", "n", longest))
-	warnings := 0
-	s := newK8sScanner(ScanOptions{Warn: func(string, string) { warnings++ }})
+	external := func(target, key string) string {
+		return "kind: ExternalSecret\nmetadata: {name: e, namespace: n}\n" +
+			"spec: {target: {name: " + target + "}, data: [{remoteRef: {key: ok}}, {remoteRef: {key: " + key + "}}]}\n"
+	}
+	podNodes := []string{"n", "n/Pod/p [c]", "ok"}
+	tests := []struct {
+		name, manifest string
+		want           []string // nodes
+		warnings       int
+	}{
+		{"longest", pod("p", "n", "c", ", imagePullSecrets: [{name: "+longest+"}]"), append([]string{longest}, podNodes...), 0},
+		{"pod", pod(long, "n", "c", ""), nil, 1},
+		{"namespace", pod("p", long, "c", ""), nil, 1},
+		{"container", pod("p", "n", long, ""), nil, 1},
+		{"pull secret", pod("p", "n", "c", ", imagePullSecrets: [{name: "+long+"}]"), podNodes, 1},
+		{"volume", pod("p", "n", "c", ", volumes: [{name: v, secret: {secretName: "+long+"}}]"), podNodes, 1},
+		{"env", "kind: Pod\nmetadata: {name: p, namespace: n}\nspec: {containers: [{name: c, env: [{valueFrom: {secretKeyRef: {name: " +
+			long + "}}}], envFrom: [{secretRef: {name: ok}}]}]}\n", podNodes, 1},
+		{"env from", "kind: Pod\nmetadata: {name: p, namespace: n}\nspec: {containers: [{name: c, envFrom: [{secretRef: {name: " +
+			long + "}}, {secretRef: {name: ok}}]}]}\n", podNodes, 1},
+		{"target", external(long, "k"), nil, 1},
+		{"backend key", external("t", strings.Repeat("z", maxBackendKey+1)), []string{"n", "n/ExternalSecret/e", "ok", "t"}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeK8sFile(t, dir, "m.yaml", tt.manifest)
+			warnings := 0
+			s := newK8sScanner(ScanOptions{Warn: func(string, string) { warnings++ }})
 
-	nodes, _, err := s.Scan(context.Background(), dir)
+			nodes, _, err := s.Scan(context.Background(), dir)
+			if err != nil {
+				t.Fatalf("Scan: %v", err)
+			}
+
+			var names []string
+			for _, n := range nodes {
+				names = append(names, n.Name)
+			}
+			slices.Sort(names)
+			slices.Sort(tt.want)
+			if names = slices.Compact(names); !slices.Equal(names, tt.want) {
+				t.Errorf("nodes = %q, want %q", names, tt.want)
+			}
+			if warnings != tt.warnings {
+				t.Errorf("warnings = %d, want %d", warnings, tt.warnings)
+			}
+		})
+	}
+}
+
+func TestK8sScannerReadsARepeatedBackendKeyOnce(t *testing.T) {
+	dir := t.TempDir()
+	writeK8sFile(t, dir, "m.yaml", "kind: ExternalSecret\nmetadata: {name: e}\nspec:\n  data:\n  - &d {remoteRef: {key: b}}\n  - *d\n  - {remoteRef: {key: a}}\n  - *d\n")
+
+	nodes, edges, err := newK8sScanner(ScanOptions{}).Scan(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
 
-	names := map[string]bool{}
-	for _, n := range nodes {
-		names[n.Name] = true
+	if len(edges) != 3 { // syncs, and references to b and a
+		t.Errorf("edges = %d, want 3", len(edges))
 	}
-	want := map[string]bool{"n/Pod/a [c]": true, "n/Pod/c [c]": true, "ok": true, longest: true, "n": true}
-	if !maps.Equal(names, want) {
-		t.Errorf("nodes = %v, want %v", names, want)
+	if got := nodes[0].Attrs["remote_ref_keys"]; got != "b,a" {
+		t.Errorf("remote_ref_keys = %q, want %q", got, "b,a")
 	}
-	if warnings != 3 {
-		t.Errorf("warnings = %d, want 3", warnings)
+}
+
+func TestK8sScannerLimitsTheLinksOfAHostileManifest(t *testing.T) {
+	// Arrange: each document repeats 200 Secrets in 100 containers by an alias.
+	var refs, doc strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&refs, "{secretRef: {name: s%d}}, ", i)
+	}
+	doc.WriteString("---\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers:\n  - {name: c, envFrom: &e [" + refs.String() + "]}\n")
+	for i := range 99 {
+		fmt.Fprintf(&doc, "  - {name: c%d, envFrom: *e}\n", i)
+	}
+	dir := t.TempDir()
+	writeK8sFile(t, dir, "a.yaml", strings.Repeat(doc.String(), maxK8sLinks/(100*200)+1))
+	var warnings []string
+	s := newK8sScanner(ScanOptions{Warn: func(file, reason string) { warnings = append(warnings, file+": "+reason) }})
+
+	// Act
+	_, edges, err := s.Scan(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	// Assert
+	if len(edges) != maxK8sLinks {
+		t.Errorf("edges = %d, want %d", len(edges), maxK8sLinks)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "the rest are ignored") {
+		t.Errorf("warnings = %q, want one that says the rest are ignored", warnings)
 	}
 }

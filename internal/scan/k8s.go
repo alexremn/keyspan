@@ -41,6 +41,7 @@ type k8sScanner struct {
 	opts       ScanOptions
 	mounts     int  // mounts edges emitted by the current Scan
 	overMounts bool // the current Scan has warned about maxK8sMounts
+	links      int  // edges to Secrets emitted by the current Scan
 }
 
 // maxK8sMounts bounds a scan: a manifest of a few KB can multiply its containers
@@ -48,9 +49,17 @@ type k8sScanner struct {
 // Past it a volume counts for one container, so that no Secret is lost.
 const maxK8sMounts = 50000
 
+// maxK8sLinks bounds all edges to Secrets in a scan, far above any real one: a YAML
+// alias repeats a list of references for a few bytes.
+const maxK8sLinks = 200000
+
 // maxK8sName is the longest name Kubernetes accepts, for any object. A longer one
 // would be stored again in every edge.
 const maxK8sName = 253
+
+// maxBackendKey does the same for a key in a secret store, whose limits differ. The
+// longest known one is an AWS ARN of 2048 characters.
+const maxBackendKey = 2048
 
 func newK8sScanner(opts ScanOptions) *k8sScanner {
 	return &k8sScanner{opts: opts}
@@ -61,7 +70,7 @@ func (s *k8sScanner) Name() string { return "k8s" }
 func (s *k8sScanner) Scan(ctx context.Context, root string) ([]graph.Node, []graph.Edge, error) {
 	var nodes []graph.Node
 	var edges []graph.Edge
-	s.mounts, s.overMounts = 0, false
+	s.mounts, s.overMounts, s.links = 0, false, 0
 
 	walkErr := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		rel, relErr := filepath.Rel(root, path)
@@ -187,11 +196,25 @@ func (s *k8sScanner) dispatch(doc map[string]any, rel string) ([]graph.Node, []g
 // validNames returns the names that Kubernetes would accept by their length, and
 // warns when it leaves one out.
 func (s *k8sScanner) validNames(rel string, names ...string) []string {
-	valid := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return len(n) > maxK8sName })
+	valid := noLongerThan(maxK8sName, names)
 	if len(valid) < len(names) {
 		s.opts.warn(rel, fmt.Sprintf("a name over %d characters, which Kubernetes refuses; ignored", maxK8sName))
 	}
 	return valid
+}
+
+func noLongerThan(limit int, names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return len(n) > limit })
+}
+
+// mayLink counts an edge to a Secret, and reports false once the scan has
+// maxK8sLinks of them.
+func (s *k8sScanner) mayLink(rel string) bool {
+	s.links++
+	if s.links == maxK8sLinks+1 {
+		s.opts.warn(rel, fmt.Sprintf("over %d uses of Secrets in this scan; the rest are ignored", maxK8sLinks))
+	}
+	return s.links <= maxK8sLinks
 }
 
 func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph.Node, []graph.Edge) {
@@ -203,12 +226,21 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 		return nil, nil
 	}
 	containers = append(containers, containerMaps(spec, "initContainers")...)
+	for _, c := range containers {
+		cName, _ := c["name"].(string)
+		if len(s.validNames(rel, cName)) == 0 {
+			return nil, nil
+		}
+	}
 
 	loc := graph.Location{File: rel, Surface: "k8s"}
 	var nodes []graph.Node
 	var edges []graph.Edge
 	link := func(consumerID string, secretNames []string, et graph.EdgeType, ev string) {
 		for _, secretName := range secretNames {
+			if !s.mayLink(rel) {
+				return
+			}
 			sn := s.secretNode(ns, secretName)
 			nodes = append(nodes, sn)
 			edges = append(edges, k8sEdge(consumerID, sn.ID, et, ev, secretName, loc))
@@ -250,7 +282,7 @@ func (s *k8sScanner) scanWorkload(doc map[string]any, kind, rel string) ([]graph
 		if len(consumers) > 1 && s.mounts+len(consumers)*len(secrets) > maxK8sMounts {
 			consumers = consumers[:1]
 			if !s.overMounts {
-				s.opts.warn(rel, fmt.Sprintf("over %d mounts of Secrets in this scan; from here on only the first container of each volume counts, the rest are ignored", maxK8sMounts))
+				s.opts.warn(rel, fmt.Sprintf("over %d mounts of Secrets in this scan; a volume that exceeds it counts only for its first container, the rest are ignored", maxK8sMounts))
 			}
 			s.overMounts = true
 		}
@@ -517,8 +549,8 @@ func isPublic(key string) bool {
 
 // notSecret reports whether key names something other than a credential.
 func notSecret(key string) bool {
-	words := wordRe.FindAllString(strings.ToLower(key), -1)
-	if n := len(words); n > 1 && words[n-2] == "ca" && words[n-1] == "pem" { // not replica.pem
+	words := wordRe.FindAllString(key, -1)
+	if n := len(words); n > 1 && strings.EqualFold(words[n-2], "ca") && strings.EqualFold(words[n-1], "pem") { // not replica.pem
 		return true
 	}
 	return isPublic(key) || hasAnySuffix(strings.ToLower(nonAlnum.ReplaceAllString(key, "")), openEndings)
@@ -575,7 +607,11 @@ func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph
 		return nil, nil
 	}
 
-	remoteKeys := externalSecretRemoteKeys(spec)
+	allKeys := externalSecretRemoteKeys(spec)
+	remoteKeys := noLongerThan(maxBackendKey, allKeys)
+	if len(remoteKeys) < len(allKeys) {
+		s.opts.warn(rel, fmt.Sprintf("a backend key over %d characters; ignored", maxBackendKey))
+	}
 	consumer := s.externalSecretConsumer(ns, metaName(doc), targetName, remoteKeys)
 
 	// Pivot: the materialized k8s Secret, keyed by target.name in the same
@@ -592,6 +628,9 @@ func (s *k8sScanner) scanExternalSecret(doc map[string]any, rel string) ([]graph
 	// real scan output (it would only fire on hand-built test graphs).
 	scope := storeScope(spec, ns)
 	for _, k := range remoteKeys {
+		if !s.mayLink(rel) {
+			break
+		}
 		sn := s.storeSecretNode(scope, k)
 		nodes = append(nodes, sn)
 		edges = append(edges, k8sEdge(consumer.ID, sn.ID, graph.EdgeReferences, "spec.data[].remoteRef.key", k, loc))
@@ -623,10 +662,17 @@ func (s *k8sScanner) externalSecretConsumer(ns, name, target string, remoteKeys 
 	}
 }
 
-// externalSecretRemoteKeys collects backend keys from spec.data[].remoteRef.key
+// externalSecretRemoteKeys collects backend keys, each once, from spec.data[].remoteRef.key
 // and spec.dataFrom[].extract.key / spec.dataFrom[].find (best-effort).
 func externalSecretRemoteKeys(spec map[string]any) []string {
 	var out []string
+	seen := map[string]bool{}
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
 	data, _ := spec["data"].([]any)
 	for _, d := range data {
 		dm, ok := d.(map[string]any)
@@ -634,9 +680,8 @@ func externalSecretRemoteKeys(spec map[string]any) []string {
 			continue
 		}
 		ref, _ := dm["remoteRef"].(map[string]any)
-		if k, _ := ref["key"].(string); k != "" {
-			out = append(out, k)
-		}
+		k, _ := ref["key"].(string)
+		add(k)
 	}
 	dataFrom, _ := spec["dataFrom"].([]any)
 	for _, d := range dataFrom {
@@ -645,9 +690,8 @@ func externalSecretRemoteKeys(spec map[string]any) []string {
 			continue
 		}
 		ext, _ := dm["extract"].(map[string]any)
-		if k, _ := ext["key"].(string); k != "" {
-			out = append(out, k)
-		}
+		k, _ := ext["key"].(string)
+		add(k)
 	}
 	return out
 }
