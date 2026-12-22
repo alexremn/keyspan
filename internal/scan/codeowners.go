@@ -137,9 +137,12 @@ func parseCodeowners(content []byte, relpath string, opts ScanOptions) codeowner
 }
 
 // unusableRule reports whether a rule that parsed must still be skipped: the
-// library's Match panics on the pattern "/", and the limits above.
+// library's Match panics on the pattern "/" and never matches one that starts with
+// two "**" (hmarr/codeowners#58), and the limits above.
 func unusableRule(rule codeowners.Rule) bool {
-	return rule.RawPattern() == "/" || len(rule.Owners) > maxRuleOwners ||
+	pattern := strings.TrimPrefix(rule.RawPattern(), "/")
+	return pattern == "" || pattern == "**/" || strings.HasPrefix(pattern+"/", "**/**/") ||
+		len(rule.Owners) > maxRuleOwners ||
 		slices.ContainsFunc(rule.Owners, func(o codeowners.Owner) bool {
 			return o.Type == codeowners.UsernameOwner && len(o.Value) > maxUserNameLen
 		})
