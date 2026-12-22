@@ -149,10 +149,11 @@ it: `secret:app-*` is listed as `app`, even if it is meant for `app-one` and `ap
 A policy that is only a permissions boundary is not listed, as it grants nothing. It is
 listed when anything else in the scanned folder refers to it, when it is an output of a
 module that nothing there calls, or when a file or folder was skipped with a warning, as
-it may be attached there. An attachment that keyspan cannot see does not count: one in
-`.tf.json`, in a folder that is a symbolic link, or in other code that has the ARN or
-the name of the policy as text. An output of the scanned root,
-or an argument of a module from elsewhere, counts as a boundary when its name says so.
+it may be attached there. An attachment that keyspan cannot see does not count: one in a
+file or folder that it never reads (see below), in a folder that is a symbolic link, or
+in other code that has the ARN or the name of the policy as text. An output of the
+scanned root, or an argument of a module from elsewhere, counts as a boundary when its
+name says so.
 
 A role can also be listed for a secret it cannot read. A module that is called from
 several places is listed once, for the secrets of all of them. A `Deny` and the
@@ -162,7 +163,8 @@ ignored, and an entry of a value that is not written out in the same folder, suc
 one of `merge` or in a loop over a variable, counts as all of its entries.
 
 A file over 64 KB and what a folder has over 1 MB are skipped with a warning.
-Terraform written as JSON (`.tf.json`) is not read.
+Terraform written as JSON (`.tf.json`), `.tofu` files, and the folders `.terraform`,
+`.git` and `node_modules` are not read.
 
 To see every secret and pick one exactly, use `list`; its `id:` refs work
 anywhere a ref does:
