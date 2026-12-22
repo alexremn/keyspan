@@ -715,3 +715,27 @@ func TestAKeyDoesNotReachItsSiblingByName(t *testing.T) {
 		}
 	}
 }
+
+func TestASecretLeadsToItsKeyInAnotherRepo(t *testing.T) {
+	// Arrange: two repos read one backend key, which is a node in each. In the
+	// other repo a Secret also shares the key's name, and is built from its own key.
+	here, there, own := brKey("here-key"), brKey("there-key"), brKey("own-key")
+	start, whole, namesake := brSecret("start", ""), brSecret("whole", ""), brSecret("namesake", "")
+	useWhole, useOwn := brConsumer("use-whole"), brConsumer("use-own")
+	g := brGraph([]Node{here, there, own, start, whole, namesake, useWhole, useOwn}, []Edge{
+		brChain(here, start), brChain(there, whole), brChain(own, namesake),
+		brCorrelate(here, there, ConfNameMatch), brCorrelate(here, namesake, ConfNameMatch),
+		brStructural(useWhole, whole, EdgeInjects), brStructural(useOwn, own, EdgeReferences),
+	})
+
+	// Act
+	hits := brConsumerIDs(g.BlastRadius(start.ID, 0))
+
+	// Assert: a path goes up from a Secret to its keys only once.
+	if got := hits[useWhole.ID].Confidence; got != ConfNameMatch {
+		t.Errorf("use-whole confidence = %v, want %v", got, ConfNameMatch)
+	}
+	if _, ok := hits[useOwn.ID]; ok {
+		t.Error("the search went from a namesake of the key up to that Secret's own key")
+	}
+}
