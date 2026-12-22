@@ -167,6 +167,16 @@ func TestTerraformListsABoundaryPastALimit(t *testing.T) {
 
 	long := map[string]string{"a/main.tf": a, "z/main.tf": strings.Replace(attached, `"a"`, `"`+strings.Repeat("a", maxTerraformName+1)+`"`, 1)}
 
+	// Attachments that each ask for another entry, over a long chain of modules.
+	const hops = 600
+	chain := map[string]string{"a/main.tf": a, "z/main.tf": attached,
+		"b/main.tf":                      tfCall("c", "../c0") + list(300, "resource \"aws_iam_role_policy_attachment\" \"a%[1]d\" {\n  policy_arn = module.c.o.k%[1]d\n}\n"),
+		fmt.Sprintf("c%d/main.tf", hops): "output \"o\" {\n  value = {}\n}\n",
+	}
+	for i := range hops {
+		chain[fmt.Sprintf("c%d/main.tf", i)] = tfCall("c", fmt.Sprintf("../c%d", i+1)) + "output \"o\" {\n  value = module.c.o\n}\n"
+	}
+
 	const listed = "a/aws_iam_policy.p references prod/db"
 	tests := []struct {
 		name  string
@@ -176,6 +186,7 @@ func TestTerraformListsABoundaryPastALimit(t *testing.T) {
 		{"work on policies", work, listed},
 		{"policies that are granted", grants, listed},
 		{"policies between modules", handed, "c/aws_iam_policy.p references prod/db"},
+		{"work on what modules hand on", chain, listed},
 		{"size of a folder", big, listed},
 		{"length of a name", long, listed},
 	}

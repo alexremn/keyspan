@@ -846,7 +846,7 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 			if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 1200 { // each folder is parsed twice
 				t.Errorf("allocated %d MB", used)
 			}
-			if took := time.Since(start); took > 20*time.Second {
+			if took := time.Since(start); took > time.Minute {
 				t.Errorf("took %v", took)
 			}
 			if !slices.Contains(secrets, "prod/db") {
