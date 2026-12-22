@@ -119,14 +119,20 @@ func pickOne(matches []Node, what string) (string, []Node, error) {
 	}
 }
 
-// place is a secret in the widest-path search. chained is set once the path has
-// taken a reference-chain edge, between a backend key and a Kubernetes Secret
-// built from it. From then on it must not enter the keys of a Secret (see
+// place is a secret in the widest-path search, and which reference-chain edges,
+// between a backend key and a Kubernetes Secret built from it, the path to it has
+// taken. A lower stage may go on to every secret that a higher one may (see
 // BlastRadius).
 type place struct {
-	id      string
-	chained bool
+	id    string
+	stage int
 }
+
+const (
+	stageNone = iota // no reference-chain edge
+	stageKey         // from a Secret to one of its keys
+	stageDown        // from a key to a Secret built from it
+)
 
 // pathItem is a heap entry for the widest-path (maximin) search.
 type pathItem struct {
@@ -148,7 +154,7 @@ func (h maxHeap) Less(i, j int) bool {
 		return h[i].bottleneck > h[j].bottleneck
 	}
 	if h[i].at.id == h[j].at.id {
-		return !h[i].at.chained && h[j].at.chained
+		return h[i].at.stage < h[j].at.stage
 	}
 	return RanksBefore(h[i].node, h[j].node)
 }
@@ -168,10 +174,11 @@ func (h *maxHeap) Pop() any {
 // minConfidence filters cluster membership by path bottleneck (inclusive).
 //
 // A Kubernetes Secret can hold several backend keys, and one of them says nothing
-// about the others. So a path goes from a key to every Secret built from it, but
-// from a Secret to its keys only while it still means the Secret itself: it has
-// taken no reference-chain edge, and no key of that Secret is the start, or linked
-// to it by name or value, at least as strongly as the Secret is.
+// about the others. So a path goes from a key to every Secret built from it, and
+// then enters no backend key again, by any edge. It goes from a Secret to its keys
+// only while it still means the Secret itself: it has taken no reference-chain
+// edge, and no key of that Secret is the start, or linked to it by name or value,
+// at least as strongly as the Secret is.
 func (g *Graph) BlastRadius(startID string, minConfidence float64) QueryResult {
 	start, ok := g.nodes[startID]
 	if !ok {
@@ -182,10 +189,19 @@ func (g *Graph) BlastRadius(startID string, minConfidence float64) QueryResult {
 		return place{id: otherEnd(e, at.id)}, e.Provenance.RuleID != RuleReferenceChain
 	})
 	best := g.widestPaths(startID, minConfidence, func(at place, e Edge) (place, bool) {
-		isChain := e.Provenance.RuleID == RuleReferenceChain
-		next := place{id: otherEnd(e, at.id), chained: at.chained || isChain}
-		intoKeys := isChain && e.Dst == at.id
-		return next, !intoKeys || !at.chained && !g.isOneOfItsKeys(at.id, same)
+		next := place{id: otherEnd(e, at.id), stage: at.stage}
+		switch {
+		case at.stage == stageDown && g.nodes[next.id].Attrs["surface"] == "store":
+			return next, false
+		case e.Provenance.RuleID != RuleReferenceChain:
+			return next, true
+		case e.Src == at.id:
+			next.stage = stageDown
+			return next, true
+		default:
+			next.stage = stageKey
+			return next, at.stage == stageNone && !g.isOneOfItsKeys(at.id, same)
+		}
 	})
 
 	cluster := make([]Node, 0, len(best))
@@ -229,13 +245,21 @@ func (g *Graph) widestPaths(startID string, minConfidence float64, follow func(p
 	start := place{id: startID}
 	known := map[place]*reach{start: {bottleneck: 1.0}}
 	finalized := map[place]bool{}
+	isDone := func(at place) bool { // at this stage or a lower one, which leads to as much
+		for ; at.stage >= stageNone; at.stage-- {
+			if finalized[at] {
+				return true
+			}
+		}
+		return false
+	}
 
 	h := &maxHeap{}
 	heap.Push(h, &pathItem{node: g.nodes[startID], at: start, bottleneck: 1.0})
 
 	for h.Len() > 0 {
 		cur := heap.Pop(h).(*pathItem)
-		if finalized[cur.at] || finalized[place{id: cur.at.id}] {
+		if isDone(cur.at) {
 			continue
 		}
 		finalized[cur.at] = true
@@ -247,7 +271,7 @@ func (g *Graph) widestPaths(startID string, minConfidence float64, follow func(p
 		for _, e := range g.correlateNeighbors(cur.at.id) {
 			next, ok := follow(cur.at, e)
 			cand := &reach{bottleneck: minF(here.bottleneck, e.Confidence), via: e, prev: here}
-			if !ok || finalized[next] || cand.bottleneck < minConfidence {
+			if !ok || isDone(next) || cand.bottleneck < minConfidence {
 				continue
 			}
 			if old := known[next]; old != nil && !g.wider(cand, old, next.id) {

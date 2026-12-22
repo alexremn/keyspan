@@ -673,3 +673,45 @@ func TestAKeyDoesNotLeadToTheKeysOfANamesakeOfItsSecret(t *testing.T) {
 		t.Errorf("use-b confidence from prod = %v, want %v", got, ConfNameMatch)
 	}
 }
+
+// brKey is a backend key, as a scan of an ExternalSecret stores it.
+func brKey(name string) Node {
+	n := brSecret(name, "")
+	n.Attrs["surface"] = "store"
+	return n
+}
+
+func TestAKeyDoesNotReachItsSiblingByName(t *testing.T) {
+	// Arrange: Secret whole is built from keys other and sibling, and sibling has
+	// its name. Secret second is built from sibling only.
+	other, sibling, namesake := brKey("other"), brKey("sibling"), brKey("namesake")
+	whole, second, third := brSecret("whole", ""), brSecret("second", ""), brSecret("third", "")
+	useSecond, useNamesake := brConsumer("use-second"), brConsumer("use-namesake")
+	for name, named := range map[string][]Edge{
+		"linked directly":        {brCorrelate(whole, sibling, ConfNameMatch), brCorrelate(whole, namesake, ConfNameMatch)},
+		"through another secret": {brCorrelate(third, whole, ConfNameMatch), brCorrelate(third, sibling, ConfNameMatch), brCorrelate(third, namesake, ConfNameMatch)},
+	} {
+		g := brGraph([]Node{other, sibling, namesake, whole, second, third, useSecond, useNamesake}, append([]Edge{
+			brChain(other, whole), brChain(sibling, whole), brChain(sibling, second),
+			brStructural(useSecond, second, EdgeInjects), brStructural(useNamesake, namesake, EdgeReferences),
+		}, named...))
+		for _, tt := range []struct {
+			start                    Node
+			wantSecond, wantNamesake float64 // 0 for not reached
+		}{
+			{other, 0, 0},
+			{sibling, ConfReferenceChain, ConfNameMatch}, // a key of the same name elsewhere stays a guess
+			{whole, ConfReferenceChain, ConfNameMatch},
+		} {
+			t.Run(name+" from "+tt.start.Name, func(t *testing.T) {
+				hits := brConsumerIDs(g.BlastRadius(tt.start.ID, 0))
+				if got := hits[useSecond.ID].Confidence; got != tt.wantSecond {
+					t.Errorf("use-second confidence = %v, want %v", got, tt.wantSecond)
+				}
+				if got := hits[useNamesake.ID].Confidence; got != tt.wantNamesake {
+					t.Errorf("use-namesake confidence = %v, want %v", got, tt.wantNamesake)
+				}
+			})
+		}
+	}
+}
