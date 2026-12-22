@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A policy that is only a permissions boundary was listed as a reader when another
+  module sets the boundary. One that is a boundary in its own module and attached in
+  another was left out.
+- The password of a database read through `data "aws_db_instance"` or
+  `data "aws_rds_cluster"` had no readers.
+- A database whose `manage_master_user_password` is false through a local, or is the
+  text `"false"`, was listed with a password that does not exist.
+
 ## [1.7.1] - 2026-12-22
 
 ### Fixed

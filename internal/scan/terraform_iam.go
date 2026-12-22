@@ -3,6 +3,7 @@
 package scan
 
 import (
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -98,6 +99,9 @@ func (m *tfModule) inlinePolicies(out *tfOutput) bool {
 	})
 }
 
+// tfAttachments are the resources that attach a policy to roles, users and groups.
+var tfAttachments = []string{"aws_iam_policy_attachment", "aws_iam_role_policy_attachment", "aws_iam_user_policy_attachment", "aws_iam_group_policy_attachment"}
+
 func (m *tfModule) managedPolicies(out *tfOutput) bool {
 	attached := map[string][][]string{} // policy -> roles, users and groups
 	attach := func(to []string, policies hclsyntax.Expression) bool {
@@ -106,41 +110,76 @@ func (m *tfModule) managedPolicies(out *tfOutput) bool {
 		}
 		return true
 	}
-	for _, kind := range []string{tfPolicy, "aws_iam_role_policy", "aws_iam_user_policy", "aws_iam_group_policy"} {
-		m.each(kind+"_attachment", func(b *tfBlock) bool { return attach(m.principals(b), b.attr("policy_arn")) })
+	for _, kind := range tfAttachments {
+		m.each(kind, func(b *tfBlock) bool { return attach(m.principals(b), b.attr("policy_arn")) })
 	}
 	m.each(tfRole, func(b *tfBlock) bool {
 		return attach([]string{tfRole + "." + b.name}, b.attr("managed_policy_arns"))
 	})
-	boundaries := m.boundaries()
 	return m.each(tfPolicy, func(b *tfBlock) bool {
 		address := tfPolicy + "." + b.name
-		if boundaries[address] && len(attached[address]) == 0 {
+		if len(attached[address]) == 0 && m.onlyLimits(address) {
 			return true
 		}
 		return m.link(out, b, address, attached[address], m.policyGrants(b.attr("policy")))
 	})
 }
 
-// boundaries returns the policies that only limit what others allow.
-func (m *tfModule) boundaries() map[string]bool {
-	out := map[string]bool{}
-	for _, kind := range []string{tfRole, tfUser, "module"} {
-		for _, b := range m.blocks[kind] {
-			for name, a := range b.body.Attributes {
-				if !strings.Contains(name, "boundary") {
-					continue
-				}
-				m.eachValue("each.value", b.attr("for_each"), func() bool {
-					for _, p := range m.refs(a.Expr, tfPolicy) {
-						out[p] = true
-					}
-					return true
-				})
-			}
+// tfLimits and tfGranted are ports of no module: they get the policies that limit what
+// others allow, and those that a role, user or group gets.
+var tfLimits, tfGranted = tfPort{name: "limits"}, tfPort{name: "granted"}
+
+// usePolicies adds what the module does with policies, its own and those that other
+// modules hand to it, and reports whether there was room for all of it. What a module
+// outside the scan gets can be granted there.
+func (m *tfModule) usePolicies(flows *tfFlows) bool {
+	limits, granted := map[tfPort]bool{}, map[tfPort]bool{}
+	use := func(to map[tfPort]bool, policies hclsyntax.Expression) {
+		_, ports := m.origins(policies)
+		for _, p := range ports {
+			to[p] = true
 		}
 	}
-	return out
+	for _, kind := range tfAttachments {
+		m.each(kind, func(b *tfBlock) bool {
+			use(granted, b.attr("policy_arn"))
+			return true
+		})
+	}
+	for _, kind := range []string{tfRole, tfUser, "module"} {
+		m.each(kind, func(b *tfBlock) bool {
+			_, here := m.calls[b.name]
+			for _, name := range slices.Sorted(maps.Keys(b.body.Attributes)) {
+				switch {
+				case strings.Contains(name, "boundary"):
+					use(limits, b.attr(name))
+				case name == "managed_policy_arns", kind == "module" && !here && !slices.Contains(tfCallArgs, name):
+					use(granted, b.attr(name))
+				}
+			}
+			return true
+		})
+	}
+	return m.addFlow(flows, tfLimits, tfFlow{from: slices.Collect(maps.Keys(limits))}) &&
+		m.addFlow(flows, tfGranted, tfFlow{from: slices.Collect(maps.Keys(granted))})
+}
+
+// onlyLimits reports whether a policy of the module is a permissions boundary, in any
+// module, and nothing more. In doubt it is not.
+func (m *tfModule) onlyLimits(address string) bool {
+	if m.flows.partial {
+		return false
+	}
+	if m.flows.limited == nil {
+		_, limited, all := m.behind(tfLimits)
+		_, granted, allGranted := m.behind(tfGranted)
+		if !all || !allGranted {
+			return false
+		}
+		m.flows.limited, m.flows.granted = limited, granted
+	}
+	policy := tfPort{folder: m.dir, name: address}
+	return m.flows.limited[policy] && !m.flows.granted[policy]
 }
 
 func (m *tfModule) handedDocuments(out *tfOutput) bool {

@@ -166,6 +166,73 @@ func TestTerraformLoopsOverWhatAModuleHandsOver(t *testing.T) {
 	}
 }
 
+func TestTerraformPermissionsBoundariesOfOtherModules(t *testing.T) {
+	const (
+		limits   = "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = module.p.arn\n}\n"
+		attached = "resource \"aws_iam_role_policy_attachment\" \"a\" {\n  role = aws_iam_role.app.name\n  policy_arn = module.p.arn\n}\n"
+		listed   = "p/aws_iam_policy.p references prod/db"
+	)
+	policy := func(name string) string {
+		return "resource \"aws_iam_policy\" \"" + name + "\" {\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:GetSecretValue\", Resource = aws_secretsmanager_secret.db.arn }] })\n}\n"
+	}
+	output := func(value string) string { return "output \"arn\" {\n  value = " + value + "\n}\n" }
+	module := tfDB + policy("p") + output("aws_iam_policy.p.arn")
+	call := tfCall("p", "./p")
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"only limits a role", map[string]string{"main.tf": call + limits, "p/main.tf": module}, nil},
+		{"limits a role and is attached to another", map[string]string{"main.tf": call + limits + attached, "p/main.tf": module}, []string{listed}},
+		{"limits a role of its module and is attached elsewhere", map[string]string{"main.tf": call + attached,
+			"p/main.tf": module + "resource \"aws_iam_role\" \"x\" {\n  permissions_boundary = aws_iam_policy.p.arn\n}\n"}, []string{listed}},
+		{"limits a role and is among the policies of another", map[string]string{"main.tf": call + limits + "resource \"aws_iam_role\" \"x\" {\n  managed_policy_arns = [module.p.arn]\n}\n", "p/main.tf": module}, []string{listed}},
+		{"is handed on by an output that nothing reads", map[string]string{"main.tf": call, "p/main.tf": module}, []string{listed}},
+		{"limits a role of a third module", map[string]string{"main.tf": call + tfCall("app", "./app", "limit = module.p.arn"), "p/main.tf": module,
+			"app/main.tf": "variable \"limit\" {}\nresource \"aws_iam_role\" \"app\" {\n  permissions_boundary = var.limit\n}\n"}, nil},
+		{"limits a role of a third module, which attaches it too", map[string]string{"main.tf": call + tfCall("app", "./app", "limit = module.p.arn"), "p/main.tf": module,
+			"app/main.tf": "variable \"limit\" {}\nresource \"aws_iam_role\" \"app\" {\n  permissions_boundary = var.limit\n}\nresource \"aws_iam_role_policy_attachment\" \"a\" {\n  role = \"x\"\n  policy_arn = var.limit\n}\n"}, []string{listed}},
+		{"limits a role of a module that is not here", map[string]string{"main.tf": call + tfCall("app", "acme/role/aws", "permissions_boundary_arn = module.p.arn"), "p/main.tf": module}, nil},
+		{"limits a role and is handed to a module that is not here", map[string]string{"main.tf": call + limits + tfCall("app", "acme/role/aws", "policies = [module.p.arn]"), "p/main.tf": module}, []string{listed}},
+		{"limits a role by an entry of an output", map[string]string{"main.tf": call + strings.Replace(limits, "p.arn", "p.arn.limit", 1),
+			"p/main.tf": tfDB + policy("p") + policy("q") + output("{\n    limit = aws_iam_policy.q.arn\n    app   = aws_iam_policy.p.arn\n  }")}, []string{listed}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, links, warnings := tfScan(t, tt.files)
+
+			if !slices.Equal(links, tt.want) {
+				t.Errorf("links = %q, want %q", links, tt.want)
+			}
+			if len(warnings) > 0 {
+				t.Errorf("warnings = %q", warnings)
+			}
+		})
+	}
+}
+
+func TestTerraformListsABoundaryWhenNotAllUsesOfPoliciesAreKnown(t *testing.T) {
+	files := map[string]string{
+		"a/main.tf":   tfCall("p", "../a/p") + "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = module.p.arn\n}\n",
+		"a/p/main.tf": tfDB + "resource \"aws_iam_policy\" \"p\" {\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }] })\n}\noutput \"arn\" {\n  value = aws_iam_policy.p.arn\n}\n",
+		// The attachment comes after more than a scan can hand over.
+		"b/main.tf": "locals {\n  l = [" + strings.Repeat("1,", 2000) + "]\n}\nmodule \"m\" {\n  source = \"./m\"\n  for_each = local.l\n  x = [" + func() (all string) {
+			for i := range 30 {
+				all += fmt.Sprintf("var.v%d,", i)
+			}
+			return all
+		}() + "]\n}\n" + tfCall("p", "../a/p") + "resource \"aws_iam_role_policy_attachment\" \"a\" {\n  role = \"x\"\n  policy_arn = module.p.arn\n}\n",
+		"b/m/main.tf": "variable \"x\" {}\n",
+	}
+
+	_, links, warnings := tfScan(t, files)
+
+	if !slices.Equal(links, []string{"a/p/aws_iam_policy.p references prod/db"}) || len(warnings) == 0 {
+		t.Errorf("links = %q, warnings = %q; want the policy and a warning", links, warnings)
+	}
+}
+
 func TestTerraformFollowsAListOfManyModules(t *testing.T) {
 	const uses = 100
 	for _, tt := range []struct {
