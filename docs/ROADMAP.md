@@ -33,7 +33,7 @@ repositories.
 - `ingest --name` gives a report a name that outlives its path, and `forget`
   removes a source, so the findings of old reports stop adding up.
 
-## v1.5 — Terraform
+## v1.5 — Terraform (shipped)
 
 - `scan` reads AWS Secrets Manager secrets from Terraform, and shows the IAM
   roles, users and groups that may read them and the ECS containers that get
