@@ -11,16 +11,28 @@ import (
 )
 
 // tfDatabases are the resources whose password RDS can keep in a secret of its own,
-// which tfManagedSecret refers to.
-var tfDatabases = []string{"aws_db_instance", "aws_rds_cluster"}
+// which tfManagedSecret refers to, and the data sources of those made elsewhere.
+var tfDatabases = []string{"aws_db_instance", "aws_rds_cluster", "data.aws_db_instance", "data.aws_rds_cluster"}
 
 const tfManagedSecret = "master_user_secret"
 
 // isSet reports whether a flag can be true: it is there, and not written as false or
-// null.
-func isSet(flag hclsyntax.Expression) bool {
+// null, here or in a local. A variable can be set to true elsewhere.
+func (m *tfModule) isSet(flag hclsyntax.Expression) bool {
+	for range maxTerraformDepth {
+		t, ok := unwrap(flag).(*hclsyntax.ScopeTraversalExpr)
+		if !ok || t.Traversal.RootName() != "local" || len(t.Traversal) != 2 {
+			break
+		}
+		if flag = m.values["local."+stepName(t.Traversal[1])]; flag == nil {
+			return true // it is not in the files that were read
+		}
+	}
 	if flag == nil {
 		return false
+	}
+	if s, ok := literal(unwrap(flag)); ok {
+		return s != "false" && s != "0"
 	}
 	l, ok := unwrap(flag).(*hclsyntax.LiteralValueExpr)
 	return !ok || !l.Val.IsNull() && !l.Val.RawEquals(cty.False)
@@ -113,8 +125,16 @@ func (p tfPasswords) read(e hclsyntax.Expression, taken tfTaken, in *tfLoop) {
 				return
 			}
 		}
-		if attr, ok := nth(e.Traversal, 1).(hcl.TraverseAttr); ok && taken.from(e.Traversal[2:]) == tfPassword {
-			p.found[root+"."+attr.Name] = true
+		n := 2
+		if root == "data" {
+			n = 3
+		}
+		if len(e.Traversal) >= n && taken.from(e.Traversal[n:]) == tfPassword {
+			address := root
+			for _, step := range e.Traversal[1:n] {
+				address += "." + stepName(step)
+			}
+			p.found[address] = true
 		}
 	case *hclsyntax.RelativeTraversalExpr:
 		p.read(e.Source, taken.from(e.Traversal), in)

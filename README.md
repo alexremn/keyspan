@@ -108,7 +108,8 @@ a repository. Findings from a report have no owners.
 In Terraform, keyspan finds AWS Secrets Manager secrets, the IAM roles, users and
 groups whose policies may read them, and the ECS containers that get them. The
 password that RDS keeps for a database (`manage_master_user_password`) is a secret
-too, listed as `aws_db_instance.main.master_user_secret`. keyspan
+too, listed as `aws_db_instance.main.master_user_secret`. One that is read through a
+data source is listed apart, as `data.aws_db_instance.main.master_user_secret`. keyspan
 follows the references between the files of a folder, and through the calls of modules
 in the scanned folder (`source = "./..."` or `"../..."`). It needs no AWS access. A
 secret is linked by name to the ExternalSecret key or workflow secret of the same

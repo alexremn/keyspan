@@ -93,7 +93,8 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 		m.secretNodes(out)
 		secrets[dir] = m.secretOf
 		m.hideDefaults()
-		handed := full || m.handOver(flows)
+		handed := full || m.handOver(flows) && m.usePolicies(flows)
+		flows.partial = flows.partial || !handed || work <= 0
 		switch {
 		case work <= 0:
 			cut[dir] = true
@@ -492,7 +493,7 @@ func (m *tfModule) nodeKey(address string) string {
 // and records what each version of one stands for. A secret whose name is not known offline is called by its address, which other
 // modules use too, so name-match skips it.
 func (m *tfModule) secretNodes(out *tfOutput) {
-	add := func(block, address, name string) {
+	node := func(address, name string) graph.Node {
 		n := graph.Node{
 			ID:    graph.NodeID(graph.NodeSecret, m.nodeKey(address)),
 			Type:  graph.NodeSecret,
@@ -503,18 +504,24 @@ func (m *tfModule) secretNodes(out *tfOutput) {
 			n.Name = address
 			n.Attrs["unnamed"] = "true"
 		}
+		return n
+	}
+	add := func(block string, n graph.Node) {
 		out.add(n)
 		m.secretOf[block] = []graph.Node{n}
 	}
 	for _, b := range m.blocks[tfSecret] {
 		address := tfSecret + "." + b.name
-		add(address, address, m.text(b.attr("name")))
+		add(address, node(address, m.text(b.attr("name"))))
 	}
 	for _, kind := range tfDatabases {
 		for _, b := range m.blocks[kind] {
-			if isSet(b.attr("manage_master_user_password")) {
-				address := kind + "." + b.name
-				add(address, address+"."+tfManagedSecret, "") // AWS picks its name
+			address := kind + "." + b.name
+			password := node(address+"."+tfManagedSecret, "") // AWS picks its name
+			if strings.HasPrefix(kind, "data.") {             // it has one if something reads that
+				m.secretOf[address] = []graph.Node{password}
+			} else if m.isSet(b.attr("manage_master_user_password")) {
+				add(address, password)
 			}
 		}
 	}

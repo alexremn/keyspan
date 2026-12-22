@@ -31,14 +31,16 @@ Each stage is a package with one responsibility and a typed boundary:
   `secretsmanager:GetSecretValue`; it is read from an `aws_iam_policy_document`,
   `jsonencode` or JSON in a heredoc. The consumer is the role, user or group it
   is attached to, else the policy itself, or the document when it is handed to a
-  module or an output. A permissions boundary grants nothing. A statement with
+  module or an output. A permissions boundary grants nothing: a policy that is
+  one in any module, and is attached in none, is left out. A statement with
   principals counts only in the policy of a secret, where the consumers are the
   roles and users of the folder that it names. A policy that allows an action of
   Secrets Manager on every secret (`*`) is linked to all Terraform secrets under
   the same scan root at 0.55, as neither account nor region is known;
   a link that is known from an exact grant stays as it is. The password that RDS
   manages for an `aws_db_instance` or `aws_rds_cluster` is a secret without a
-  known name, which only `master_user_secret` refers to. Both
+  known name, which only `master_user_secret` refers to; that of a data source is a
+  secret of its own once something reads it. Both
   values of a condition do. IAM conditions and `Deny` are not weighed against an
   `Allow`. The parser recurses, and a stack overflow would end the process, so a
   file nested over 200 levels, with over 2,000 operators or with brackets that

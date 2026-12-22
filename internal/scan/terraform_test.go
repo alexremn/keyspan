@@ -104,6 +104,13 @@ func TestTerraformSecrets(t *testing.T) {
 		{"password that RDS manages for a cluster", map[string]string{"a.tf": strings.Replace(tfDatabase, "aws_db_instance", "aws_rds_cluster", 1)}, []string{"aws_rds_cluster.main.master_user_secret unnamed"}},
 		{"password that RDS may manage", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= var.managed", 1)}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
 		{"password that RDS does not manage", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= false", 1)}, nil},
+		{"password that RDS does not manage, by a text", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", `= "false"`, 1)}, nil},
+		{"password that RDS does not manage, by a local", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= local.managed", 1) + "locals {\n  managed = local.no\n  no = false\n}\n"}, nil},
+		{"password that RDS manages, by a local", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= local.managed", 1) + "locals {\n  managed = true\n}\n"}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
+		{"password that RDS manages when a local of a variable says so", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= local.managed", 1) + "locals {\n  managed = var.managed\n}\nvariable \"managed\" {\n  default = false\n}\n"}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
+		{"password by a local that is not here", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= local.managed", 1)}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
+		{"password by a local that is itself", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= local.managed", 1) + "locals {\n  managed = local.managed\n}\n"}, []string{"aws_db_instance.main.master_user_secret unnamed"}},
+		{"password of a database made elsewhere that nothing reads", map[string]string{"a.tf": "data \"aws_db_instance\" \"x\" {}\n"}, nil},
 		{"password that RDS is not told to manage", map[string]string{"a.tf": strings.Replace(tfDatabase, "= true", "= null", 1)}, nil},
 		{"database with a password of its own", map[string]string{"a.tf": "resource \"aws_db_instance\" \"main\" {\n  password = \"x\"\n}\n"}, nil},
 		{"vendored module", map[string]string{".terraform/modules/m/a.tf": secret(""), "x/.terraform/a.tf": secret("")}, nil},
@@ -331,6 +338,8 @@ func TestTerraformReadersOfAPasswordThatRDSManages(t *testing.T) {
 		return "resource \"aws_iam_role_policy\" \"p\" {\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:GetSecretValue\", Resource = " + resource + " }] })\n}\n"
 	}
 	reads := []string{"aws_iam_role.app references " + managed}
+	const looked = "data \"aws_db_instance\" \"x\" {\n  db_instance_identifier = \"prod\"\n}\n"
+	readsLooked := []string{"aws_iam_role.app references data.aws_db_instance.x.master_user_secret"}
 	tests := []struct {
 		name, content string
 		want          []string
@@ -379,6 +388,13 @@ func TestTerraformReadersOfAPasswordThatRDSManages(t *testing.T) {
 		{"of the endpoint", role("aws_db_instance.main[0].endpoint"), nil},
 		{"of the endpoints", role("aws_db_instance.main[*].endpoint"), nil},
 		{"of another database", role("aws_db_instance.other.master_user_secret[0].secret_arn"), nil},
+		{"of a database made elsewhere", looked + role("data.aws_db_instance.x.master_user_secret[0].secret_arn"), readsLooked},
+		{"of a cluster made elsewhere", strings.Replace(looked, "aws_db_instance", "aws_rds_cluster", 1) + role("data.aws_rds_cluster.x.master_user_secret[0].secret_arn"), []string{"aws_iam_role.app references data.aws_rds_cluster.x.master_user_secret"}},
+		{"of databases made elsewhere", looked + role("flatten(data.aws_db_instance.x[*].master_user_secret[*].secret_arn)"), readsLooked},
+		{"in a loop over databases made elsewhere", looked + role("compact([for d in data.aws_db_instance.x : d.master_user_secret[0].secret_arn])"), readsLooked},
+		{"of the key of a database made elsewhere", looked + role("data.aws_db_instance.x.master_user_secret[0].kms_key_id"), nil},
+		{"of the endpoint of a database made elsewhere", looked + role("data.aws_db_instance.x.endpoint"), nil},
+		{"of a data source that is not there", role("data.aws_db_instance.x.master_user_secret[0].secret_arn"), nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
