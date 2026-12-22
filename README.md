@@ -17,7 +17,7 @@ Detection tools stop at "a secret leaked here." keyspan starts there and builds
 the consumer map: which workflows reference it, which workloads mount it, which
 IAM roles may read it, who owns them.
 
-![keyspan ingesting a gitleaks report, scanning the example repo and answering blast-radius for DATABASE_PASSWORD](docs/demo.gif)
+![keyspan ingesting a gitleaks report, scanning the example repo and answering blast-radius for DATABASE_PASSWORD, with an IAM role found through a Terraform module](docs/demo.gif)
 
 ## Threat-honest "read-only"
 
