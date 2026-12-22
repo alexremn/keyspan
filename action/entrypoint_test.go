@@ -572,3 +572,55 @@ func TestEntrypointSaysWhenItSkipsAChangedWorkflow(t *testing.T) {
 		})
 	}
 }
+
+func TestEntrypointSaysWhatItDoesNotSeeOfTerraform(t *testing.T) {
+	const (
+		incomplete = "**This report is incomplete**"
+		notCovered = "changes Terraform files"
+		clean      = ":white_check_mark:"
+	)
+	manifest := deploymentUsing("db")
+	tests := []struct {
+		name             string
+		base, head       map[string]string
+		want, unexpected []string
+		env              map[string]string
+	}{
+		{name: "Terraform changes outside the path", head: map[string]string{"main.tf": "locals {}\n", "app/a.txt": "a"}, want: []string{clean}, unexpected: []string{notCovered}, env: map[string]string{"KEYSPAN_PATH": "app"}},
+		{"only Terraform changes", nil, map[string]string{"main.tf": "locals {}\n"}, []string{notCovered}, []string{clean, incomplete}, nil},
+		{"a Terraform file goes away", map[string]string{"main.tf": "locals {}\n"}, nil, []string{notCovered}, []string{clean, incomplete}, nil},
+		{"both change", nil, map[string]string{"main.tf": "locals {}\n", "app.yaml": manifest}, []string{notCovered, "1 consumer(s)"}, []string{clean, incomplete}, nil},
+		{"a Terraform file is skipped", map[string]string{"main.tf": "resource {{{"}, map[string]string{"app.yaml": manifest}, []string{incomplete, "1 consumer(s)"}, []string{clean, notCovered}, nil},
+		{"a Terraform file is skipped and no secret is touched", map[string]string{"main.tf": "resource {{{"}, map[string]string{"a.txt": "a"}, []string{clean}, []string{incomplete, notCovered}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			write := func(files map[string]string) func(string) {
+				return func(dir string) {
+					for name, content := range files {
+						writeFile(t, dir, name, content)
+					}
+				}
+			}
+
+			head := write(tt.head)
+			if tt.head == nil {
+				head = func(dir string) { git(t, dir, "mv", "main.tf", "main.txt") }
+			}
+
+			res := runEntrypoint(t, newPR(t, write(tt.base), head), tt.env)
+
+			mustSucceed(t, res)
+			for _, s := range tt.want {
+				if !strings.Contains(res.summary, s) {
+					t.Errorf("the report misses %q:\n%s", s, res.summary)
+				}
+			}
+			for _, s := range tt.unexpected {
+				if strings.Contains(res.summary, s) {
+					t.Errorf("the report has %q:\n%s", s, res.summary)
+				}
+			}
+		})
+	}
+}
