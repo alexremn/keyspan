@@ -78,6 +78,8 @@ func TestTerraformFollowsSecretsThroughModules(t *testing.T) {
 			"main.tf": tfCall("s", "./s", "count = 1") + tfCall("app", "./app", "arn = module.s[0].arn"), "s/main.tf": tfCreator, "app/main.tf": tfReader}, []string{app}},
 		{"all instances of a module", map[string]string{
 			"main.tf": tfCall("s", "./s", "count = 1") + tfCall("app", "./app", "arn = module.s[*].arn"), "s/main.tf": tfCreator, "app/main.tf": tfReader}, []string{app}},
+		{"a module that is also named like a list", map[string]string{
+			"main.tf": tfCall("s", "./s", "count = 1") + tfCall("app", "./app", "arn = f(module[\"s\"], module.s[*].arn)"), "s/main.tf": tfCreator, "app/main.tf": tfReader}, []string{app}},
 		{"a loop over the instances of a module", map[string]string{
 			"main.tf": tfCall("s", "./s", "count = 1") + tfCall("app", "./app", "arn = [for s in module.s : s.arn]"), "s/main.tf": tfCreator, "app/main.tf": tfReader}, []string{app}},
 		{"a module used twice in a row", map[string]string{
@@ -159,6 +161,43 @@ func TestTerraformLoopsOverWhatAModuleHandsOver(t *testing.T) {
 
 			if !slices.Equal(links, tt.want) {
 				t.Errorf("links = %q, want %q", links, tt.want)
+			}
+		})
+	}
+}
+
+func TestTerraformFollowsAListOfManyModules(t *testing.T) {
+	const uses = 100
+	for _, tt := range []struct {
+		name           string
+		folders, roles int
+	}{
+		{"of one folder", 1, 100},
+		{"of a folder each", uses, 15},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{}
+			var main strings.Builder
+			for i := range uses {
+				folder := fmt.Sprintf("m%d", i%tt.folders)
+				main.WriteString(tfCall(fmt.Sprintf("s%d", i), "./"+folder))
+				files[folder+"/main.tf"] = "output \"arn\" {\n  value = \"\"\n}\n"
+			}
+			files["m0/main.tf"] = tfCreator
+			main.WriteString("locals {\n  all = merge({\n")
+			for i := range uses {
+				fmt.Fprintf(&main, "    s%d = { for k, v in module.s%d : k => { arn = v.arn, name%d = v.name, url = v.url%d } }\n", i, i, i, i)
+			}
+			main.WriteString("  }, {})\n}\n")
+			for i := range tt.roles {
+				fmt.Fprintf(&main, "resource \"aws_iam_role_policy\" \"p%d\" {\n  role = \"r%d\"\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:GetSecretValue\", Resource = distinct(values(local.all)) }] })\n}\n", i, i)
+			}
+			files["main.tf"] = main.String()
+
+			_, links, warnings := tfScan(t, files)
+
+			if len(links) != tt.roles || len(warnings) > 0 {
+				t.Errorf("links = %d, warnings = %q; want %d and none", len(links), warnings, tt.roles)
 			}
 		})
 	}

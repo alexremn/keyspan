@@ -185,7 +185,7 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 	// What the expression that is followed now has, however many references it holds.
 	var passwords func() map[string]bool
 	var names func() []string
-	var whole map[string]bool // the modules that it refers to without an output
+	var whole map[string]bool // the folders of modules that it refers to without an output
 	m.follow(expr, func(e hclsyntax.Expression) {
 		passwords = sync.OnceValue(func() map[string]bool { return m.passwordsIn(e) })
 		names = sync.OnceValue(func() []string { return m.namesIn(e) })
@@ -216,14 +216,16 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 			}
 		}
 		if t.RootName() == "module" && !hasOutput(t) {
-			call := stepName(nth(t, 1))
-			if whole[call] || !m.spend(tfStepCost*len(names())) {
+			call, _ := nth(t, 1).(hcl.TraverseAttr)
+			folder, ok := m.calls[call.Name]
+			if !ok || whole[folder] || !m.spend(tfPartCost*len(names())) {
 				return nil
 			}
-			whole[call] = true
+			whole[folder] = true
 			for _, name := range names() { // as in module.x[*].arn
-				p, _ := m.port(append(slices.Clone(t[:min(len(t), 2)]), hcl.TraverseAttr{Name: name}))
-				add(p)
+				if name = "output." + name; len(name) <= maxTerraformName {
+					add(tfPort{folder: folder, name: name})
+				}
 			}
 			return nil
 		}
