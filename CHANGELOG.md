@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A CODEOWNERS rule whose pattern is `**/` or starts with `**/**` was ignored without
-  a word, as the library that matches it never does. `scan` now warns that the rule is
-  skipped.
+- A CODEOWNERS rule whose pattern starts with two `**` segments, such as `**/**/x`,
+  or is just `**/`, was ignored without a warning, as the library never matches it.
+  `scan` now warns that the rule is skipped.
 
 ## [1.6.0] - 2026-12-22
 
