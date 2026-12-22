@@ -150,10 +150,9 @@ A policy that is only a permissions boundary is not listed, as it grants nothing
 listed when anything else in the scanned folder refers to it, when it is an output of a
 module that nothing there calls, or when a file or folder was skipped with a warning, as
 it may be attached there. An attachment that keyspan cannot see does not count: one in a
-file or folder that it never reads (see below), in a folder that is a symbolic link, or
-in other code that has the ARN or the name of the policy as text. An output of the
-scanned root, or an argument of a module from elsewhere, counts as a boundary when its
-name says so.
+file or folder that it never reads (see below), or in other code that has the ARN or the
+name of the policy as text. An output of the scanned root, or an argument of a module
+from elsewhere, counts as a boundary when its name says so.
 
 A role can also be listed for a secret it cannot read. A module that is called from
 several places is listed once, for the secrets of all of them. A `Deny` and the
@@ -162,7 +161,8 @@ instances of a `count` or `for_each` block count as one, the `if` of a `for` is
 ignored, and an entry of a value that is not written out in the same folder, such as
 one of `merge` or in a loop over a variable, counts as all of its entries.
 
-A file over 64 KB and what a folder has over 1 MB are skipped with a warning.
+A file over 64 KB and what a folder has over 1 MB are skipped with a warning. So is a
+symbolic link, to a file or to a folder, here and for Kubernetes manifests.
 Terraform written as JSON (`.tf.json`), `.tofu` files, and the folders `.terraform`,
 `.git` and `node_modules` are not read.
 

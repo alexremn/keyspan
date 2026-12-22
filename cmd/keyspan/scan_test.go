@@ -249,6 +249,24 @@ func TestScanCommandSkipsSymlinksAndKeepsScanning(t *testing.T) {
 	}
 }
 
+func TestScanCommandWarnsOnceOfALinkToAFolder(t *testing.T) {
+	repo := writeScanFixtureRepo(t)
+	if err := os.Symlink(t.TempDir(), filepath.Join(repo, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	rootLink := filepath.Join(t.TempDir(), "repo")
+	if err := os.Symlink(repo, rootLink); err != nil {
+		t.Fatal(err)
+	}
+	for root, file := range map[string]string{repo: "shared", rootLink: "."} {
+		_, _, stderr := runScanCmd(t, root)
+
+		if want := `keyspan: warning: "` + file + `": a link to a folder is not followed` + "\n"; stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+	}
+}
+
 func TestScanCommandWarnsWhenWorkflowsIsNotADirectory(t *testing.T) {
 	pod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: app\n      envFrom:\n        - secretRef:\n            name: k8s-good\n"
 	wf := "on: push\njobs:\n  b:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets.LINKED }}\n"

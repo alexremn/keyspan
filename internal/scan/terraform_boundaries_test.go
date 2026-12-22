@@ -35,6 +35,9 @@ func TestTerraformListsABoundaryWhenAPathIsSkipped(t *testing.T) {
 		{"link to a file", func(_ *testing.T, dir string) error {
 			return os.Symlink(outside, filepath.Join(dir, "attach.tf"))
 		}, "attach.tf: not a regular file"},
+		{"link to a folder", func(_ *testing.T, dir string) error {
+			return os.Symlink(filepath.Dir(outside), filepath.Join(dir, "x"))
+		}, "x: a link to a folder is not followed"},
 		{"folder that cannot be read", func(t *testing.T, dir string) error {
 			if os.Geteuid() == 0 {
 				t.Skip("root can read every folder")
