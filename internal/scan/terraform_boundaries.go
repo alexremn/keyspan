@@ -26,28 +26,35 @@ const maxPolicyWork = maxTerraformWork / 4
 // by what is done with them. Each has its own limits, as nothing but the list of
 // boundaries depends on it.
 type tfPolicyUses struct {
-	limits, grants map[tfPort]bool
-	work           int
-	handed         int             // how many policies modules hand to each other
-	partial        bool            // something was left out, so no policy is known to be only a boundary
-	called         map[string]bool // the folders that a module calls
-	only           map[tfPort]bool // the policies that are only boundaries, once all folders are read
+	limits  []tfFlow        // where each boundary comes from
+	grants  map[tfPort]bool // where all other policies come from
+	work    int
+	handed  int             // how many policies modules hand to each other
+	partial bool            // something was left out, so no policy is known to be only a boundary
+	called  map[string]bool // the folders that a module outside them calls
+	only    map[tfPort]bool // the policies that are only boundaries, once all folders are read
 }
 
 func newTFPolicyUses() *tfPolicyUses {
-	return &tfPolicyUses{limits: map[tfPort]bool{}, grants: map[tfPort]bool{}, work: maxPolicyWork, called: map[string]bool{}}
+	return &tfPolicyUses{grants: map[tfPort]bool{}, work: maxPolicyWork, called: map[string]bool{}}
 }
 
 // tfPolicyText are the blocks that are the text of a policy. A policy that they name,
-// such as in a condition on iam:PermissionsBoundary, is granted to nobody by that.
-var tfPolicyText = []string{tfDoc, tfPolicy, "aws_iam_role_policy", "aws_iam_user_policy", "aws_iam_group_policy"}
+// such as in a condition on iam:PermissionsBoundary, is granted to nobody by that,
+// unless its text is all or a part of theirs, which tfTextArgs have.
+var (
+	tfPolicyText = []string{tfDoc, tfPolicy, "aws_iam_role_policy", "aws_iam_user_policy", "aws_iam_group_policy"}
+	tfTextArgs   = []string{"policy", "source_policy_documents", "override_policy_documents", "source_json", "override_json"}
+)
 
 func isBoundary(name string) bool { return strings.Contains(name, "boundary") }
 
 // usePolicies notes what the module does with policies, its own and those of others.
 func (m *tfModule) usePolicies(uses *tfPolicyUses) {
 	for _, folder := range m.calls {
-		uses.called[folder] = true
+		if folder != "" && !strings.HasPrefix(m.dir, folder+"/") { // not an example of the module it is in
+			uses.called[folder] = true
+		}
 	}
 	if uses.partial {
 		return
@@ -55,13 +62,14 @@ func (m *tfModule) usePolicies(uses *tfPolicyUses) {
 	defer func(work *int) { m.work = work }(m.work)
 	m.work = &uses.work
 	for _, kind := range slices.Sorted(maps.Keys(m.blocks)) {
-		if kind == "output" || slices.Contains(tfPolicyText, kind) {
-			continue
-		}
 		for _, b := range m.blocks[kind] {
-			switch kind {
-			case tfRole, tfUser, "module":
+			switch {
+			case kind == "output": // see settle
+			case slices.Contains(tfPolicyText, kind):
+				m.eachValue("each.value", b.attr("for_each"), func() bool { return m.useText(uses, b.body) })
+			case kind == tfRole || kind == tfUser || kind == "module":
 				m.useArguments(uses, kind, b)
+				m.nested(b.body, "inline_policy", func(body *hclsyntax.Body) bool { return m.useText(uses, body) })
 			default:
 				m.useAll(uses, b.body, isBoundary(kind))
 			}
@@ -78,7 +86,7 @@ func (m *tfModule) useArguments(uses *tfPolicyUses, kind string, b *tfBlock) {
 	}
 	_, here := m.calls[b.name]
 	var limits, grants []hclsyntax.Expression
-	byKey := false // a policy can be handed on as each.key
+	byKey := false
 	for _, name := range slices.Sorted(maps.Keys(b.body.Attributes)) {
 		expr := b.attr(name)
 		switch {
@@ -91,18 +99,13 @@ func (m *tfModule) useArguments(uses *tfPolicyUses, kind string, b *tfBlock) {
 			}
 		}
 	}
-	each := b.attr("for_each")
-	if object, ok := m.resolve(each, 0).(*hclsyntax.ObjectConsExpr); byKey && ok {
-		for _, item := range object.Items {
-			uses.grant(m, item.KeyExpr)
-		}
-	} else if byKey {
-		uses.grant(m, each)
+	if byKey {
+		m.useKeys(uses, b.attr("for_each"))
 	}
 	if len(limits)+len(grants) == 0 {
 		return
 	}
-	m.eachValue("each.value", each, func() bool {
+	m.eachValue("each.value", b.attr("for_each"), func() bool {
 		for _, expr := range limits {
 			uses.limit(m, expr)
 		}
@@ -111,6 +114,39 @@ func (m *tfModule) useArguments(uses *tfPolicyUses, kind string, b *tfBlock) {
 		}
 		return *m.work > 0
 	})
+}
+
+// useKeys notes the policies that each.key can be: the keys of an object, or anything
+// in a set.
+func (m *tfModule) useKeys(uses *tfPolicyUses, each hclsyntax.Expression) {
+	object, ok := m.resolve(each, 0).(*hclsyntax.ObjectConsExpr)
+	if !ok {
+		uses.grant(m, each)
+		return
+	}
+	for _, item := range object.Items {
+		uses.grant(m, item.KeyExpr)
+	}
+}
+
+// useText notes the policies whose text is all or a part of the policy in body.
+func (m *tfModule) useText(uses *tfPolicyUses, body *hclsyntax.Body) bool {
+	for _, name := range tfTextArgs {
+		a := body.Attributes[name]
+		if a == nil {
+			continue
+		}
+		switch text := m.resolve(a.Expr, 0).(type) {
+		case *hclsyntax.TemplateExpr: // written out, so it can only name others
+			continue
+		case *hclsyntax.FunctionCallExpr:
+			if text.Name == "jsonencode" {
+				continue
+			}
+		}
+		uses.grant(m, a.Expr)
+	}
+	return m.spend(tfStepCost)
 }
 
 // usesKey reports whether expr reads each.key.
@@ -134,7 +170,7 @@ func (m *tfModule) useAll(uses *tfPolicyUses, body *hclsyntax.Body, limits bool)
 	}
 	for _, name := range slices.Sorted(maps.Keys(body.Attributes)) {
 		switch expr := body.Attributes[name].Expr; {
-		case name == "depends_on":
+		case name == "depends_on" || name == "count":
 		case limits || isBoundary(name):
 			uses.limit(m, expr)
 		default:
@@ -150,31 +186,28 @@ func (m *tfModule) useAll(uses *tfPolicyUses, body *hclsyntax.Body, limits bool)
 
 func (u *tfPolicyUses) grant(m *tfModule, expr hclsyntax.Expression) {
 	_, ports, policies := m.origins(expr)
-	u.note(u.grants, ports)
-	u.note(u.grants, policies)
-}
-
-// limit notes a boundary. When it can be one of several policies, which one is not known.
-func (u *tfPolicyUses) limit(m *tfModule, expr hclsyntax.Expression) {
-	_, ports, policies := m.origins(expr)
-	u.note(u.limits, ports)
-	if len(policies) == 1 {
-		u.note(u.limits, policies)
-	}
-}
-
-func (u *tfPolicyUses) note(to map[tfPort]bool, ports []tfPort) {
-	for _, p := range ports {
-		if len(to) == maxTerraformFlows && !to[p] {
+	for _, p := range slices.Concat(ports, policies) {
+		if len(u.grants) == maxTerraformFlows && !u.grants[p] {
 			u.partial = true
 			return
 		}
-		to[p] = true
+		u.grants[p] = true
+	}
+}
+
+func (u *tfPolicyUses) limit(m *tfModule, expr hclsyntax.Expression) {
+	_, ports, policies := m.origins(expr)
+	switch {
+	case len(ports)+len(policies) == 0:
+	case len(u.limits) == maxTerraformFlows:
+		u.partial = true
+	default:
+		u.limits = append(u.limits, tfFlow{from: ports, policies: policies})
 	}
 }
 
 // settle finds the policies that are only boundaries, once all folders are read. What
-// a folder that no module calls returns is used outside the scan.
+// a folder that is not called returns is used outside the scan.
 func (u *tfPolicyUses) settle(flows *tfFlows) {
 	if u.partial {
 		return
@@ -189,11 +222,20 @@ func (u *tfPolicyUses) settle(flows *tfFlows) {
 		}
 	}
 	u.work = maxPolicyWork
+	carry := u.carriers(flows)
+	limits := map[tfPort]bool{}
+	for _, f := range u.limits {
+		if u.isOne(f, carry) {
+			for _, p := range slices.Concat(f.from, f.policies) {
+				limits[p] = true
+			}
+		}
+	}
 	granted, all := u.behind(flows, u.grants, func(p tfPort, f tfFlow) bool {
 		return f.key == "" || p.key == "" || f.key == p.key
 	}, outputs)
-	limited, allLimited := u.behind(flows, u.limits, func(p tfPort, f tfFlow) bool { // it has no choice
-		return (f.key == "" || f.key == p.key) && len(f.from)+len(f.policies) == 1
+	limited, allLimited := u.behind(flows, limits, func(p tfPort, f tfFlow) bool {
+		return (f.key == "" || f.key == p.key) && !f.unsure && u.isOne(f, carry)
 	}, nil)
 	if !all || !allLimited {
 		u.partial = true
@@ -201,6 +243,56 @@ func (u *tfPolicyUses) settle(flows *tfFlows) {
 	}
 	u.only = limited
 	maps.DeleteFunc(u.only, func(p tfPort, _ bool) bool { return granted[p] })
+}
+
+// carriers returns the variables and outputs that a policy can come from, whatever
+// entry of them is read.
+func (u *tfPolicyUses) carriers(flows *tfFlows) map[tfPort]bool {
+	carry, to := map[tfPort]bool{}, map[tfPort][]tfPort{}
+	var todo []tfPort
+	for port, into := range flows.into {
+		for _, f := range into {
+			u.work -= tfStepCost * (1 + len(f.from))
+			if len(f.policies) > 0 && !carry[port] {
+				carry[port] = true
+				todo = append(todo, port)
+			}
+			for _, from := range f.from {
+				from.key = ""
+				to[from] = append(to[from], port)
+			}
+		}
+	}
+	for ; len(todo) > 0; todo = todo[1:] {
+		for _, port := range to[todo[0]] {
+			if !carry[port] {
+				carry[port] = true
+				todo = append(todo, port)
+			}
+		}
+	}
+	return carry
+}
+
+// isOne reports whether at most one of the values that f can be leads to a policy.
+// Otherwise it is not known which of them is the boundary.
+func (u *tfPolicyUses) isOne(f tfFlow, carry map[tfPort]bool) bool {
+	u.work -= tfStepCost * (1 + len(f.from) + len(f.policies))
+	n := 0
+	read := map[string]bool{} // the modules that an output of is read, not all of them
+	for _, p := range f.from {
+		p.key = ""
+		if carry[p] {
+			n++
+			read[p.folder] = true
+		}
+	}
+	for _, p := range f.policies {
+		if p.name != tfWholeModule || !read[p.folder] {
+			n++
+		}
+	}
+	return n <= 1
 }
 
 // behind returns start and what those ports get, through all modules of the scan, from

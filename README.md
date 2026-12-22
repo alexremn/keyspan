@@ -146,6 +146,12 @@ A secret that is named in an ARN or a `data` source is listed by that name, and 
 to equal names like the others. An ARN that ends in `-*` counts as the name before
 it: `secret:app-*` is listed as `app`, even if it is meant for `app-one` and `app-two`.
 
+A policy that is only a permissions boundary is not listed, as it grants nothing. It is
+listed when anything else in the scanned folder refers to it, when it is an output of a
+module that nothing there calls, or when a file was skipped, as it may be attached there.
+An attachment that keyspan cannot see does not count: one in `.tf.json`, or in other
+code that has the ARN or the name of the policy as text.
+
 A role can also be listed for a secret it cannot read. A module that is called from
 several places is listed once, for the secrets of all of them. A `Deny` and the
 conditions of a policy are not weighed, both values of `a ? b : c` count, the
