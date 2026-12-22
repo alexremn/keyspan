@@ -178,7 +178,7 @@ func TestSecurityInvariantNoRawSecretAnywhere(t *testing.T) {
 	if !bytes.Contains(renderOutputs["name:aws-creds json"], []byte("@o/sre")) {
 		t.Errorf("json output lacks the owner from CODEOWNERS, so the invariant did not cover it")
 	}
-	for _, reader := range []string{"infra/aws_iam_role.reader", "infra/aws_ecs_task_definition.app [app]", "infra/job/aws_iam_user.job"} {
+	for _, reader := range []string{"infra/aws_iam_role.reader", "infra/aws_ecs_task_definition.app [app]", "infra/job/aws_iam_user.job", "infra/aws_iam_role.every", "infra/aws_iam_user.named"} {
 		if !bytes.Contains(renderOutputs["name:aws-creds json"], []byte(reader)) {
 			t.Errorf("json output lacks %s, so the invariant did not cover Terraform", reader)
 		}

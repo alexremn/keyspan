@@ -106,7 +106,9 @@ owner. CODEOWNERS is looked for in the scanned folder only, so scan the root of
 a repository. Findings from a report have no owners.
 
 In Terraform, keyspan finds AWS Secrets Manager secrets, the IAM roles, users and
-groups whose policies may read them, and the ECS containers that get them. It
+groups whose policies may read them, and the ECS containers that get them. The
+password that RDS keeps for a database (`manage_master_user_password`) is a secret
+too, listed as `aws_db_instance.main.master_user_secret`. keyspan
 follows the references between the files of a folder, and through the calls of modules
 in the scanned folder (`source = "./..."` or `"../..."`). It needs no AWS access. A
 secret is linked by name to the ExternalSecret key or workflow secret of the same
@@ -115,17 +117,26 @@ defaults; otherwise it is listed by its address, such as
 `aws_secretsmanager_secret.db`. A default counts even when a `.tfvars` file, an
 override file or the caller of a module can set another value, so check such a name.
 
+A role that may read every secret (`Resource: "*"`) is listed for every Terraform
+secret of the scan as `[low 0.55]`, as the files do not show whether it is in the same
+AWS account. `--min-confidence 0.6` hides these, and links by name with them. An
+administrator, whose policy allows every action on everything, is not listed.
+
 No reader in the list does not mean that nothing reads the secret. keyspan does not
 see:
 
-- grants through `*`, or through an ARN with a pattern in the name, such as `app/*`;
+- administrators, and grants through an ARN with a pattern in the name, such as
+  `app/*`;
 - what a module from a registry or another repository does with a secret, or a local
   one that gets a whole other module (`s = module.s`);
 - a `data` source whose name comes from the caller of the module, or is not known;
-- the secret's own resource policy, IAM Identity Center permission sets, and the log
-  options of an ECS container;
+- in the secret's own policy, a role that is named by its ARN as text, an account or
+  `*`;
+- the passwords that Redshift and DocumentDB keep in Secrets Manager, or a database
+  that a module from a registry makes;
+- IAM Identity Center permission sets, and the log options of an ECS container;
 - a policy or task made by `templatefile`, `file` or a function other than
-  `jsonencode`, `concat` and `flatten`, or by a template with `%{ if }`.
+  `jsonencode`, `concat`, `flatten`, `sensitive` and `nonsensitive`, or by a template with `%{ if }`.
 
 A secret that is named in an ARN or a `data` source is listed by that name, and linked
 to equal names like the others. An ARN that ends in `-*` counts as the name before
