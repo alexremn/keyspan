@@ -21,6 +21,9 @@ func TestScannersWarnOfALinkThatMayLeadToAFolder(t *testing.T) {
 		{"folder inside", "modules/shared", "../real", []string{"modules/shared" + warning}},
 		{"folder that comes later", "a", "real", []string{"a" + warning}},
 		{"root", "x/y", "..", []string{"x/y" + warning}},
+		{"packages that are not read", "x", "real/node_modules", []string{"x" + warning}},
+		{"folder in packages", "x", "real/node_modules/pkg/infra", []string{"x" + warning}},
+		{"folder in the folder of git", "x", "real/.git/y", []string{"x" + warning}},
 		{"link", "x", "other", []string{"x" + warning}},
 		{"file through a link", "x", "other/notes.txt", []string{"x" + warning}},
 		{"file after a step back", "x", "other/../real/notes.txt", []string{"x" + warning}},
@@ -52,7 +55,7 @@ func TestScannersWarnOfALinkThatMayLeadToAFolder(t *testing.T) {
 					target = t.TempDir()
 				}
 				link := filepath.Join(root, tt.link)
-				for _, dir := range []string{filepath.Join(root, "real"), filepath.Dir(link)} {
+				for _, dir := range []string{filepath.Join(root, "real", "node_modules"), filepath.Join(root, "real", ".git"), filepath.Dir(link)} {
 					if err := os.MkdirAll(dir, 0o755); err != nil {
 						t.Fatal(err)
 					}

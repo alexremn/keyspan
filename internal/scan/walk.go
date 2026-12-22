@@ -16,7 +16,7 @@ import (
 // .git and node_modules, and warns of what it cannot read and of links that may lead
 // to a folder, as it follows none.
 func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(rel string) bool, read func(path, rel string)) error {
-	isLink := map[string]bool{} // has the folders too, as false
+	isUnread := map[string]bool{} // the folders, and as true what the walk does not enter
 	var links []string
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		rel, relErr := filepath.Rel(root, path)
@@ -39,20 +39,21 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 		}
 		if d.IsDir() {
 			if path != root && (d.Name() == ".git" || d.Name() == "node_modules") {
+				isUnread[rel] = true
 				return filepath.SkipDir
 			}
-			isLink[rel] = false
+			isUnread[rel] = false
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			isLink[rel] = true
+			isUnread[rel] = true
 		}
 		name := rel
 		if path == root { // the scan is of one file
 			name = d.Name()
 		}
 		if !match(name) {
-			if isLink[rel] && !isLeftOut(rel) {
+			if isUnread[rel] && !isLeftOut(rel) {
 				links = append(links, rel)
 			}
 			return nil
@@ -69,7 +70,7 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 	}
 	for _, rel := range links {
 		target, err := os.Readlink(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil || rel == "." || mayLeadToFolder(rel, target, isLink) {
+		if err != nil || rel == "." || mayLeadToFolder(rel, target, isUnread) {
 			opts.warn(rel, "a link that may lead to a folder is not followed")
 		}
 	}
@@ -80,9 +81,9 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 const maxLinkPath = 512
 
 // mayLeadToFolder reports whether the link at rel, whose text is target, may lead to
-// a folder, given the folders and links under the root. It never looks the target up:
-// that can be slow, and reach any place on the machine or its network.
-func mayLeadToFolder(rel, target string, isLink map[string]bool) bool {
+// a folder, given isUnread of the folders and links under the root. It never looks
+// the target up: that can be slow, and reach any place on the machine or its network.
+func mayLeadToFolder(rel, target string, isUnread map[string]bool) bool {
 	target = filepath.ToSlash(target)
 	if strings.HasPrefix(target, "/") || filepath.VolumeName(target) != "" {
 		return true
@@ -98,11 +99,11 @@ func mayLeadToFolder(rel, target string, isLink map[string]bool) bool {
 		return false
 	}
 	for i, c := range to {
-		if c == '/' && isLink[to[:i]] {
+		if c == '/' && isUnread[to[:i]] {
 			return true
 		}
 	}
-	_, ok := isLink[to]
+	_, ok := isUnread[to]
 	return ok
 }
 
