@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
@@ -66,10 +67,10 @@ func (m *tfModule) usePolicies(uses *tfPolicyUses) {
 			switch {
 			case kind == "output": // see settle
 			case slices.Contains(tfPolicyText, kind):
-				m.eachValue("each.value", b.attr("for_each"), func() bool { return m.useText(uses, b.body) })
+				m.useTexts(uses, b, func(do func(*hclsyntax.Body) bool) bool { return do(b.body) })
 			case kind == tfRole || kind == tfUser || kind == "module":
 				m.useArguments(uses, kind, b)
-				m.nested(b.body, "inline_policy", func(body *hclsyntax.Body) bool { return m.useText(uses, body) })
+				m.useTexts(uses, b, func(do func(*hclsyntax.Body) bool) bool { return m.nested(b.body, "inline_policy", do) })
 			default:
 				m.useAll(uses, b.body, isBoundary(kind))
 			}
@@ -129,33 +130,66 @@ func (m *tfModule) useKeys(uses *tfPolicyUses, each hclsyntax.Expression) {
 	}
 }
 
-// useText notes the policies whose text is all or a part of the policy in body.
-func (m *tfModule) useText(uses *tfPolicyUses, body *hclsyntax.Body) bool {
-	for _, name := range tfTextArgs {
-		a := body.Attributes[name]
-		if a == nil {
-			continue
-		}
-		switch text := m.resolve(a.Expr, 0).(type) {
-		case *hclsyntax.TemplateExpr: // written out, so it can only name others
-			continue
-		case *hclsyntax.FunctionCallExpr:
-			if text.Name == "jsonencode" {
-				continue
+// useTexts notes the policies whose text is all or a part of one in b, whose policies
+// are in the bodies that all goes through.
+func (m *tfModule) useTexts(uses *tfPolicyUses, b *tfBlock, all func(func(*hclsyntax.Body) bool) bool) {
+	byKey := false
+	m.eachValue("each.value", b.attr("for_each"), func() bool {
+		return all(func(body *hclsyntax.Body) bool {
+			for _, name := range tfTextArgs {
+				if a := body.Attributes[name]; a != nil && !m.isWrittenOut(a.Expr) {
+					byKey = byKey || m.usesKey(a.Expr)
+					uses.grant(m, a.Expr)
+				}
 			}
-		}
-		uses.grant(m, a.Expr)
+			return m.spend(tfStepCost)
+		})
+	})
+	if !byKey {
+		return
 	}
-	return m.spend(tfStepCost)
+	if each := b.attr("for_each"); each != nil {
+		m.useKeys(uses, each)
+	}
+	for _, inner := range b.body.Blocks {
+		if each := inner.Body.Attributes["for_each"]; each != nil {
+			m.useKeys(uses, each.Expr)
+		}
+	}
 }
 
-// usesKey reports whether expr reads each.key.
+// isWrittenOut reports whether text is JSON that is written here, so that a policy it
+// refers to is only named in it.
+func (m *tfModule) isWrittenOut(text hclsyntax.Expression) bool {
+	text = m.resolve(text, 0)
+	if r := text.Range(); !m.spend(r.End.Byte - r.Start.Byte) {
+		return false
+	}
+	written, decodes := false, false
+	switch e := text.(type) {
+	case *hclsyntax.TemplateExpr:
+		written = slices.ContainsFunc(e.Parts, func(part hclsyntax.Expression) bool {
+			words, _ := literal(part)
+			return strings.Contains(words, "{")
+		})
+	case *hclsyntax.FunctionCallExpr:
+		written = e.Name == "jsonencode"
+	}
+	_ = hclsyntax.VisitAll(text, func(n hclsyntax.Node) hcl.Diagnostics {
+		call, ok := n.(*hclsyntax.FunctionCallExpr)
+		decodes = decodes || ok && call.Name == "jsondecode" // the text of another
+		return nil
+	})
+	return written && !decodes
+}
+
+// usesKey reports whether expr reads each.key, or that of a dynamic block.
 func (m *tfModule) usesKey(expr hclsyntax.Expression) bool {
 	if r := expr.Range(); !m.spend(r.End.Byte - r.Start.Byte) {
 		return false
 	}
 	for _, t := range expr.Variables() {
-		if t.RootName() == "each" && stepName(nth(t, 1)) == "key" {
+		if stepName(nth(t, 1)) == "key" && !slices.Contains([]string{"var", "local", "module"}, t.RootName()) {
 			return true
 		}
 	}
