@@ -82,7 +82,12 @@ func (m *tfModule) key(expr hclsyntax.Expression, depth int) string {
 type tfLeaf struct {
 	text    string       // "" when it is not known
 	secrets []graph.Node // the secrets it refers to
+	every   bool         // it is every secret, as in the resources of a policy
 }
+
+// tfEverySecret matches what stands for every secret, at least of one account and
+// region, in the resources of an IAM policy.
+var tfEverySecret = regexp.MustCompile(`^(\*|arn:[^:]*:secretsmanager:(\*|[^:]*:\*|[^:]*:[^:]*:(\*|secret:\*)))$`)
 
 // data returns the lists ([]any), objects (map[string]any) and leaves (tfLeaf) that
 // expr describes: HCL as in jsonencode([...]), or JSON written as a string. Both
@@ -96,6 +101,7 @@ func (m *tfModule) dataAt(expr hclsyntax.Expression, depth int) any {
 	if depth >= maxTerraformDepth || !m.spend(tfStepCost) {
 		return tfLeaf{}
 	}
+	leaf := tfLeaf{}
 	switch e := m.resolve(expr, 0).(type) {
 	case *hclsyntax.LiteralValueExpr:
 		if e.Val.IsNull() {
@@ -132,8 +138,11 @@ func (m *tfModule) dataAt(expr hclsyntax.Expression, depth int) any {
 		if v, ok := m.jsonData(e, depth+1); ok {
 			return v
 		}
+		leaf.every = tfEverySecret.MatchString(m.partText(e)) // its region may not be known
 	}
-	return tfLeaf{text: m.text(expr), secrets: m.secretsIn(expr)}
+	leaf.text, leaf.secrets = m.text(expr), m.secretsIn(expr)
+	leaf.every = leaf.every || tfEverySecret.MatchString(leaf.text)
+	return leaf
 }
 
 func (m *tfModule) list(exprs []hclsyntax.Expression, depth int) []any {
@@ -253,5 +262,6 @@ func (m *tfModule) fromJSONString(s string, parts []hclsyntax.Expression, depth 
 		}
 	}
 	leaf.secrets = m.addNamed(leaf.secrets, secretInARN(arn))
+	leaf.every = tfEverySecret.MatchString(arn)
 	return leaf
 }

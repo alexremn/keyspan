@@ -16,6 +16,18 @@ import (
 // tfPrincipals are what an IAM policy can be attached to: aws_iam_<name>.
 var tfPrincipals = []string{"role", "user", "group"}
 
+// tfGrants is what a policy lets its holder read.
+type tfGrants struct {
+	secrets []graph.Node
+	every   bool // every secret, wherever it is made
+}
+
+// add adds what another policy, or a part of this one, grants.
+func (g *tfGrants) add(other tfGrants) {
+	g.secrets = append(g.secrets, other.secrets...)
+	g.every = g.every || other.every
+}
+
 // readers links the IAM roles, users and groups of the module to the secrets their
 // policies let them read, and reports whether all links were made. A policy that is
 // not attached to one here is the consumer itself, and so is a policy document that
@@ -26,11 +38,20 @@ func (m *tfModule) readers(out *tfOutput) bool {
 
 // link links each consumer, or the policy itself when there is none, to the secrets
 // it can read. The lists of consumers are not joined: hostile files can name many.
-func (m *tfModule) link(out *tfOutput, b *tfBlock, policy string, consumers [][]string, secrets []graph.Node) bool {
+func (m *tfModule) link(out *tfOutput, b *tfBlock, policy string, consumers [][]string, grants tfGrants) bool {
 	if !slices.ContainsFunc(consumers, func(c []string) bool { return len(c) > 0 }) {
 		consumers = [][]string{{policy}}
 	}
-	for _, secret := range secrets {
+	if grants.every {
+		for _, some := range consumers {
+			for _, consumer := range some {
+				if !out.readsEvery(m, consumer, policy, b.location()) {
+					return false
+				}
+			}
+		}
+	}
+	for _, secret := range grants.secrets {
 		for _, some := range consumers {
 			for _, consumer := range some {
 				if !out.link(m, consumer, secret, graph.EdgeReferences, policy, b.location()) {
@@ -136,22 +157,23 @@ func (m *tfModule) principals(b *tfBlock) []string {
 
 // policyGrants returns the secrets, each once, that a policy, or a list of them,
 // lets its holder read.
-func (m *tfModule) policyGrants(policies hclsyntax.Expression) []graph.Node {
-	var all []graph.Node
+func (m *tfModule) policyGrants(policies hclsyntax.Expression) tfGrants {
+	var all tfGrants
 	for _, policy := range asList(m.data(policies)) {
 		object, _ := policy.(map[string]any)
 		for _, s := range asList(object["Statement"]) {
 			if statement, ok := s.(map[string]any); ok {
-				all = append(all, statementGrants(statement)...)
+				all.add(statementGrants(statement))
 			}
 		}
 	}
 	for _, doc := range m.refs(policies, tfDoc) {
-		if grants := m.documentGrants(doc); m.spend(tfStepCost * len(grants)) {
-			all = append(all, grants...)
+		if grants := m.documentGrants(doc); m.spend(tfStepCost * len(grants.secrets)) {
+			all.add(grants)
 		}
 	}
-	return unique(all)
+	all.secrets = unique(all.secrets)
+	return all
 }
 
 func unique(secrets []graph.Node) []graph.Node {
@@ -168,29 +190,30 @@ func unique(secrets []graph.Node) []graph.Node {
 
 // documentGrants returns the secrets that the aws_iam_policy_document at address
 // lets its holder read, also through the documents it is built from.
-func (m *tfModule) documentGrants(address string) []graph.Node {
+func (m *tfModule) documentGrants(address string) tfGrants {
 	if grants, ok := m.grants[address]; ok {
 		return grants
 	}
-	m.grants[address] = nil // what a document built from itself gets
+	m.grants[address] = tfGrants{} // what a document built from itself gets
 	b := m.documents[address]
 	if b == nil {
-		return nil
+		return tfGrants{}
 	}
-	var out []graph.Node
+	var out tfGrants
 	m.eachValue("each.value", b.attr("for_each"), func() bool {
-		out = append(out, m.policyGrants(b.attr("source_policy_documents"))...)
-		out = append(out, m.policyGrants(b.attr("override_policy_documents"))...)
+		out.add(m.policyGrants(b.attr("source_policy_documents")))
+		out.add(m.policyGrants(b.attr("override_policy_documents")))
 		return m.nested(b.body, "statement", func(s *hclsyntax.Body) bool {
-			out = append(out, m.documentStatementGrants(s)...)
+			out.add(m.documentStatementGrants(s))
 			return true
 		})
 	})
-	m.grants[address] = unique(out)
-	return m.grants[address]
+	out.secrets = unique(out.secrets)
+	m.grants[address] = out
+	return out
 }
 
-func (m *tfModule) documentStatementGrants(s *hclsyntax.Body) []graph.Node {
+func (m *tfModule) documentStatementGrants(s *hclsyntax.Body) tfGrants {
 	statement := map[string]any{"Effect": tfLeaf{text: "Allow"}} // the default
 	for _, name := range [][2]string{{"effect", "Effect"}, {"actions", "Action"}, {"resources", "Resource"},
 		{"not_actions", "NotAction"}, {"not_resources", "NotResource"}} {
@@ -235,26 +258,36 @@ func (m *tfModule) nested(body *hclsyntax.Body, kind string, do func(*hclsyntax.
 
 // statementGrants returns the secrets that an IAM statement lets the holder of its
 // policy read. A Deny, NotAction or NotResource gives none, nor does a statement
-// with principals, which is part of a resource's policy. Conditions are ignored.
-func statementGrants(s map[string]any) []graph.Node {
+// with principals, which is part of a resource's policy. Conditions are ignored. On
+// every resource, only an action of Secrets Manager counts: an administrator, who may
+// do everything, says nothing about secrets.
+func statementGrants(s map[string]any) tfGrants {
 	if !slices.ContainsFunc(asList(s["Effect"]), func(v any) bool {
 		effect, _ := v.(tfLeaf)
 		return effect.text == "Allow"
 	}) {
-		return nil
+		return tfGrants{}
 	}
 	for _, key := range []string{"NotAction", "NotResource", "Principal", "NotPrincipal"} {
 		if s[key] != nil {
-			return nil
+			return tfGrants{}
 		}
 	}
-	if !slices.ContainsFunc(asList(s["Action"]), isReadAction) {
-		return nil
+	reads, named := false, false // named: by an action of Secrets Manager
+	for _, action := range asList(s["Action"]) {
+		if isReadAction(action) {
+			reads = true
+			named = named || strings.HasPrefix(strings.ToLower(action.(tfLeaf).text), "secretsmanager:")
+		}
 	}
-	var out []graph.Node
+	if !reads {
+		return tfGrants{}
+	}
+	var out tfGrants
 	for _, r := range asList(s["Resource"]) {
 		resource, _ := r.(tfLeaf)
-		out = append(out, resource.secrets...)
+		out.secrets = append(out.secrets, resource.secrets...)
+		out.every = out.every || named && resource.every
 	}
 	return out
 }

@@ -356,6 +356,70 @@ func TestGraphBlastRadiusMultiHopBottleneck(t *testing.T) {
 	}
 }
 
+// TestAConsumerIsNoSurerThanItsOwnEdge: a reader that is itself a guess, such as a
+// role that may read every secret, lowers the confidence of the path to it.
+func TestAConsumerIsNoSurerThanItsOwnEdge(t *testing.T) {
+	tests := []struct {
+		name         string
+		link, reader float64 // of the link from the start to the secret, if any, and of the reader's edge
+		min, want    float64 // want is 0 when the reader is left out
+	}{
+		{"guessed reader of the start", 0, 0.55, 0.50, 0.55},
+		{"known reader of the start", 0, 1, 0.50, 1},
+		{"guessed reader behind a surer link", 0.90, 0.55, 0.50, 0.55},
+		{"guessed reader behind an equal link", 0.55, 0.55, 0.50, 0.55},
+		{"surer reader behind a weaker link", 0.55, 0.90, 0.50, 0.55},
+		{"known reader behind a link", 0.90, 1, 0.50, 0.90},
+		{"at the threshold", 0, 0.55, 0.55, 0.55},
+		{"just under the threshold", 0, 0.55, 0.56, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := New()
+			start, far, c := brSecret("start", ""), brSecret("far", ""), brConsumer("tf:role")
+			g.AddNode(start)
+			g.AddNode(far)
+			g.AddNode(c)
+			e := brStructural(c, start, EdgeReferences)
+			if tt.link > 0 {
+				g.AddEdge(brCorrelate(start, far, tt.link))
+				e = brStructural(c, far, EdgeReferences)
+			}
+			e.Confidence = tt.reader
+			g.AddEdge(e)
+
+			hit, ok := brConsumerIDs(g.BlastRadius(start.ID, tt.min))[c.ID]
+
+			if ok != (tt.want > 0) || hit.Confidence != tt.want {
+				t.Fatalf("confidence = %v (listed: %v), want %v", hit.Confidence, ok, tt.want)
+			}
+			if ok && hit.Band != BandOf(tt.want) {
+				t.Errorf("band = %q, want %q", hit.Band, BandOf(tt.want))
+			}
+		})
+	}
+}
+
+// TestAKnownReaderBeatsAGuessedOne: a consumer is listed once, by its surest way.
+func TestAKnownReaderBeatsAGuessedOne(t *testing.T) {
+	g := New()
+	start, far, c := brSecret("start", ""), brSecret("far", ""), brConsumer("tf:role")
+	g.AddNode(start)
+	g.AddNode(far)
+	g.AddNode(c)
+	g.AddEdge(brCorrelate(start, far, 0.90))
+	guess := brStructural(c, start, EdgeReferences)
+	guess.Confidence = 0.55
+	g.AddEdge(guess)
+	g.AddEdge(brStructural(c, far, EdgeReferences))
+
+	hits := g.BlastRadius(start.ID, 0.50).Consumers
+
+	if len(hits) != 1 || hits[0].Confidence != 0.90 || len(hits[0].Chain) != 2 {
+		t.Errorf("hits = %+v, want one at 0.90 through the link", hits)
+	}
+}
+
 // TestGraphBlastRadiusCollectsOwners follows owned_by from consumer and secret.
 func TestGraphBlastRadiusCollectsOwners(t *testing.T) {
 	g := New()
