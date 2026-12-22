@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-22
+
 ### Fixed
 
 - `scan` took seconds for a small Terraform file with a list that names a module
   without an output many times, such as `module.x[*]`, beside many other names. It
   could also reach the limit on references there, and leave out readers with a warning.
+- The documentation said that a role that may read every secret (`*`) is listed for
+  each Terraform secret of the scan. It is listed for those in the same scanned folder.
 
 ## [1.7.0] - 2026-12-22
 
@@ -22,8 +26,8 @@ After you upgrade, scan again. The database does not need to be recreated.
 - `scan` finds the password that RDS keeps in Secrets Manager for a database with
   `manage_master_user_password`, and the roles and ECS containers that read it.
 - `blast-radius` lists the roles, users and groups whose policy lets them read every
-  secret (`*`), for each Terraform secret of the scan. They are `[low 0.55]`, as
-  Terraform does not show which account a role or a secret is in. Administrators
+  secret (`*`), for each Terraform secret in the same scanned folder. They are
+  `[low 0.55]`, as Terraform does not show which account a role or a secret is in. Administrators
   (`Action: "*"`) are not listed.
 - The roles and users that a secret's own policy names are listed as its readers.
 
@@ -459,7 +463,8 @@ database does not need to be recreated.
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/alexremn/keyspan/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/alexremn/keyspan/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/alexremn/keyspan/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/alexremn/keyspan/compare/v1.5.0...v1.6.0
