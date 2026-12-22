@@ -49,7 +49,7 @@
       }
     },
     {
-      "id": "bfa162aef521077a17e898993b572143",
+      "id": "15ede4858ccfc31f0e87bf9b402e11cd",
       "type": "secret",
       "name": "DATABASE_PASSWORD",
       "attrs": {
@@ -150,7 +150,7 @@
     },
     {
       "node": {
-        "id": "b05c30431153e8ef2b40e68363283a74",
+        "id": "58d8f93f71d2a9fb08faf94c6d753ab8",
         "type": "finding",
         "name": "generic-api-key",
         "attrs": {
@@ -180,9 +180,9 @@
           }
         },
         {
-          "id": "62c03ffc268ae08a548467886a8547db",
+          "id": "6cc3b4bf60bb7da4d3a8cc509f3aaffd",
           "src": "365edb8eaf02861d4fc4d81ebb2d733e",
-          "dst": "bfa162aef521077a17e898993b572143",
+          "dst": "15ede4858ccfc31f0e87bf9b402e11cd",
           "type": "correlates",
           "direction": "undirected",
           "confidence": 0.55,
@@ -198,9 +198,9 @@
           }
         },
         {
-          "id": "11848db936cb89d120ed4fa447d37233",
-          "src": "b05c30431153e8ef2b40e68363283a74",
-          "dst": "bfa162aef521077a17e898993b572143",
+          "id": "aec31cee31a8a299d86d7fb4a7f863d9",
+          "src": "58d8f93f71d2a9fb08faf94c6d753ab8",
+          "dst": "15ede4858ccfc31f0e87bf9b402e11cd",
           "type": "detected_as",
           "direction": "directed",
           "confidence": 1,
@@ -217,11 +217,11 @@
     },
     {
       "node": {
-        "id": "b37588114c6f83e6c77eab8f125f8f45",
+        "id": "d78cbb248a7f5159c13865e5276923eb",
         "type": "consumer",
-        "name": "infra/aws_iam_role.backup",
+        "name": "infra/modules/backup/aws_iam_role.backup",
         "attrs": {
-          "module": "infra",
+          "module": "infra/modules/backup",
           "repo": "repo",
           "surface": "terraform"
         }
@@ -283,8 +283,8 @@
           }
         },
         {
-          "id": "365a677e472d34c791b9efc6174ec9b3",
-          "src": "b37588114c6f83e6c77eab8f125f8f45",
+          "id": "70725a8990f2038e9e088de68c68a114",
+          "src": "d78cbb248a7f5159c13865e5276923eb",
           "dst": "cb9409541ff91cf5b2fc9cee2d30d17c",
           "type": "references",
           "direction": "directed",
@@ -292,7 +292,7 @@
           "provenance": {
             "rule_id": "references",
             "evidence": [
-              "aws_iam_role_policy.backup"
+              "aws_iam_role_policy.backup, through module calls"
             ],
             "matched_tokens": [
               "prod/database/password"
