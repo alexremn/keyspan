@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -181,22 +182,21 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 		}
 	}
 	found, looked := map[string]bool{}, map[string]bool{}
-	var last hclsyntax.Expression // what inLast is about
-	var inLast map[string]bool
-	passwords := func(e hclsyntax.Expression) map[string]bool {
-		if e != last {
-			last, inLast = e, m.passwordsIn(e)
-		}
-		return inLast
-	}
+	// What the expression that is followed now has, however many references it holds.
+	var passwords func() map[string]bool
+	var names func() []string
+	var whole map[string]bool // the modules that it refers to without an output
 	m.follow(expr, func(e hclsyntax.Expression) {
+		passwords = sync.OnceValue(func() map[string]bool { return m.passwordsIn(e) })
+		names = sync.OnceValue(func() []string { return m.namesIn(e) })
+		whole = map[string]bool{}
 		_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics {
 			if t, ok := n.(*hclsyntax.TemplateExpr); ok { // any string in quotes is one
 				secrets = m.addNamed(secrets, secretInARN(m.partText(t)))
 			}
 			return nil
 		})
-	}, func(e hclsyntax.Expression, t hcl.Traversal) []hclsyntax.Expression {
+	}, func(t hcl.Traversal) []hclsyntax.Expression {
 		for _, kind := range []string{tfSecret, tfVersion} {
 			if a := blockAddress(t, kind); a != "" && !found[a] && m.spend(tfStepCost*len(m.secretOf[a])) {
 				found[a] = true
@@ -204,7 +204,7 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 			}
 		}
 		for _, kind := range tfDatabases {
-			if a := blockAddress(t, kind); m.secretOf[a] != nil && !found[a] && passwords(e)[a] {
+			if a := blockAddress(t, kind); m.secretOf[a] != nil && !found[a] && passwords()[a] {
 				found[a] = true
 				secrets = append(secrets, m.secretOf[a]...)
 			}
@@ -216,7 +216,12 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 			}
 		}
 		if t.RootName() == "module" && !hasOutput(t) {
-			for _, name := range m.namesIn(e) { // as in module.x[*].arn
+			call := stepName(nth(t, 1))
+			if whole[call] || !m.spend(tfStepCost*len(names())) {
+				return nil
+			}
+			whole[call] = true
+			for _, name := range names() { // as in module.x[*].arn
 				p, _ := m.port(append(slices.Clone(t[:min(len(t), 2)]), hcl.TraverseAttr{Name: name}))
 				add(p)
 			}

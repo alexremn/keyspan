@@ -42,7 +42,7 @@ func (m *tfModule) spend(n int) bool {
 func (m *tfModule) refs(expr hclsyntax.Expression, kinds ...string) []string {
 	var out []string
 	found := map[string]bool{}
-	m.follow(expr, nil, func(_ hclsyntax.Expression, t hcl.Traversal) []hclsyntax.Expression {
+	m.follow(expr, nil, func(t hcl.Traversal) []hclsyntax.Expression {
 		for _, kind := range kinds {
 			if a := blockAddress(t, kind); a != "" && !found[a] {
 				found[a] = true
@@ -56,7 +56,7 @@ func (m *tfModule) refs(expr hclsyntax.Expression, kinds ...string) []string {
 
 // follow calls read for expr and what the locals and loop variables in it stand for,
 // and ref for each other reference in those. It also follows what ref returns.
-func (m *tfModule) follow(expr hclsyntax.Expression, read func(hclsyntax.Expression), ref func(hclsyntax.Expression, hcl.Traversal) []hclsyntax.Expression) {
+func (m *tfModule) follow(expr hclsyntax.Expression, read func(hclsyntax.Expression), ref func(hcl.Traversal) []hclsyntax.Expression) {
 	seen := map[hclsyntax.Expression]bool{}
 	for todo := []hclsyntax.Expression{expr}; len(todo) > 0; todo = todo[1:] {
 		e := todo[0]
@@ -83,7 +83,7 @@ func (m *tfModule) follow(expr hclsyntax.Expression, read func(hclsyntax.Express
 				todo = append(todo, value)
 				continue
 			}
-			todo = append(todo, ref(e, t)...)
+			todo = append(todo, ref(t)...)
 		}
 	}
 }
