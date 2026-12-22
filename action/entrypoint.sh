@@ -48,12 +48,19 @@ fi
 
 # copy_changed_yaml copies the YAML files the PR adds or modifies under
 # KEYSPAN_PATH into $1, keeping their paths relative to KEYSPAN_PATH. It skips
-# symlinks, names with control characters and anything resolving outside, and
-# sets incomplete when it skips a workflow of KEYSPAN_PATH.
+# symlinks, names with control characters and anything resolving outside. It
+# sets incomplete when it skips a workflow of KEYSPAN_PATH, and terraform when a
+# Terraform file there changed, was renamed or went away.
 copy_changed_yaml() {
   local tree="$1" top root path real rel
   top="$(git rev-parse --show-toplevel)"
   root="$(realpath -e -- "$KEYSPAN_PATH")"
+  git diff -z --name-only --no-renames "$base...$head" > "$work/changed"
+  while IFS= read -r -d '' path; do
+    if [[ "$path" == *.tf && "$top/$path" == "$root"/* ]]; then
+      terraform="true"
+    fi
+  done < "$work/changed"
   git diff -z --name-only --diff-filter=d "$base...$head" > "$work/changed"
   while IFS= read -r -d '' path; do
     case "$path" in
@@ -109,6 +116,7 @@ render_secret() {
 # Scan only the changed files to learn which secrets they use, then query each
 # by ID against the full DB so correlations with unchanged files still count.
 incomplete="" # set when the report would not show every use of a secret
+terraform=""  # set when the PR changes Terraform, which the report leaves out
 mkdir "$work/tree"
 copy_changed_yaml "$work/tree"
 "$KEYSPAN_BIN" --db "$work/touched.db" scan --name "$KEYSPAN_NAME" "$work/tree" > /dev/null 2> "$work/scan.log"
@@ -121,6 +129,10 @@ if grep -q 'warning: "\.github/workflows' "$work/scan.log" ||
   incomplete="true"
 fi
 ids="$("$KEYSPAN_BIN" --db "$work/touched.db" list --format json | jq -r '.[].id')"
+# A Terraform file that the full scan skipped can hold readers of these secrets.
+if [ -n "$ids" ] && grep -q 'warning: ".*\.tf": ' "$KEYSPAN_SCAN_LOG"; then
+  incomplete="true"
+fi
 
 loc_flag=()
 if [ "$include_locations" = "true" ]; then
@@ -166,7 +178,10 @@ fi
 if [ -n "$incomplete" ]; then
   md+="> :warning: **This report is incomplete**: keyspan could not see every use of a secret. The warnings in the log of this job say why."$'\n\n'
 fi
-if [ -z "$sections$incomplete" ]; then
+if [ -n "$terraform" ]; then
+  md+="> :information_source: This pull request changes Terraform files. The report covers only the secrets used by the YAML files it changes."$'\n\n'
+fi
+if [ -z "$sections$incomplete$terraform" ]; then
   md+="No secret surfaces touched by this PR diff. :white_check_mark:"$'\n'
 elif [ -n "$sections" ]; then
   md+="$sections"

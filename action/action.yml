@@ -4,7 +4,7 @@ name: keyspan-blast-radius
 description: >-
   Comment a secret blast-radius map (masked by default) on a pull request,
   scoped to the secret surfaces (GitHub Actions workflows, k8s/ESO manifests)
-  the PR diff touches.
+  the PR diff touches. Terraform is scanned for readers of those secrets.
 author: alexremn
 
 branding:
@@ -13,7 +13,7 @@ branding:
 
 inputs:
   path:
-    description: Root directory to scan for GHA workflows and k8s/ESO manifests.
+    description: Root directory to scan for GHA workflows, k8s/ESO manifests and Terraform.
     required: false
     default: "."
   db:
