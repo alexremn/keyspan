@@ -16,16 +16,19 @@ import (
 // tfPrincipals are what an IAM policy can be attached to: aws_iam_<name>.
 var tfPrincipals = []string{"role", "user", "group"}
 
-// tfGrants is what a policy lets its holder read.
+// tfGrants is what a policy lets its holder read, or, for the policy of a secret,
+// who may read that.
 type tfGrants struct {
 	secrets []graph.Node
-	every   bool // every secret, wherever it is made
+	every   bool     // every secret, wherever it is made
+	readers []string // the roles and users that it names as principals
 }
 
 // add adds what another policy, or a part of this one, grants.
 func (g *tfGrants) add(other tfGrants) {
 	g.secrets = append(g.secrets, other.secrets...)
 	g.every = g.every || other.every
+	g.readers = append(g.readers, other.readers...)
 }
 
 // readers links the IAM roles, users and groups of the module to the secrets their
@@ -33,7 +36,22 @@ func (g *tfGrants) add(other tfGrants) {
 // not attached to one here is the consumer itself, and so is a policy document that
 // is handed to a module or an output.
 func (m *tfModule) readers(out *tfOutput) bool {
-	return m.inlinePolicies(out) && m.managedPolicies(out) && m.handedDocuments(out)
+	return m.inlinePolicies(out) && m.managedPolicies(out) && m.handedDocuments(out) && m.secretPolicies(out)
+}
+
+// secretPolicies links the roles and users of the module that the policy of a secret
+// lets read it. Such a policy is about that secret only, whatever resource it names.
+func (m *tfModule) secretPolicies(out *tfOutput) bool {
+	link := func(b *tfBlock, address string, secrets []graph.Node) bool {
+		readers := m.policyGrants(b.attr("policy")).readers
+		return len(readers) == 0 || m.link(out, b, address, [][]string{readers}, tfGrants{secrets: secrets})
+	}
+	return m.each(tfSecret, func(b *tfBlock) bool {
+		address := tfSecret + "." + b.name
+		return link(b, address, m.secretOf[address])
+	}) && m.each(tfSecretPolicy, func(b *tfBlock) bool {
+		return link(b, tfSecretPolicy+"."+b.name, m.secretsIn(b.attr("secret_arn")))
+	})
 }
 
 // link links each consumer, or the policy itself when there is none, to the secrets
@@ -107,7 +125,7 @@ func (m *tfModule) managedPolicies(out *tfOutput) bool {
 // boundaries returns the policies that only limit what others allow.
 func (m *tfModule) boundaries() map[string]bool {
 	out := map[string]bool{}
-	for _, kind := range []string{tfRole, "aws_iam_user", "module"} {
+	for _, kind := range []string{tfRole, tfUser, "module"} {
 		for _, b := range m.blocks[kind] {
 			for name, a := range b.body.Attributes {
 				if !strings.Contains(name, "boundary") {
@@ -168,11 +186,11 @@ func (m *tfModule) policyGrants(policies hclsyntax.Expression) tfGrants {
 		}
 	}
 	for _, doc := range m.refs(policies, tfDoc) {
-		if grants := m.documentGrants(doc); m.spend(tfStepCost * len(grants.secrets)) {
+		if grants := m.documentGrants(doc); m.spend(tfStepCost * (len(grants.secrets) + len(grants.readers))) {
 			all.add(grants)
 		}
 	}
-	all.secrets = unique(all.secrets)
+	all.secrets, all.readers = unique(all.secrets), uniqueNames(all.readers)
 	return all
 }
 
@@ -186,6 +204,11 @@ func unique(secrets []graph.Node) []graph.Node {
 		}
 	}
 	return out
+}
+
+func uniqueNames(names []string) []string {
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // documentGrants returns the secrets that the aws_iam_policy_document at address
@@ -208,7 +231,7 @@ func (m *tfModule) documentGrants(address string) tfGrants {
 			return true
 		})
 	})
-	out.secrets = unique(out.secrets)
+	out.secrets, out.readers = unique(out.secrets), uniqueNames(out.readers)
 	m.grants[address] = out
 	return out
 }
@@ -221,12 +244,22 @@ func (m *tfModule) documentStatementGrants(s *hclsyntax.Body) tfGrants {
 			statement[name[1]] = m.data(a.Expr)
 		}
 	}
-	principals := func(*hclsyntax.Body) bool {
-		statement["Principal"] = tfLeaf{}
+	var principals []any
+	m.nested(s, "principals", func(p *hclsyntax.Body) bool {
+		of := map[string]any{} // as in JSON
+		if kind, ids := p.Attributes["type"], p.Attributes["identifiers"]; kind != nil && ids != nil {
+			of[m.text(kind.Expr)] = m.data(ids.Expr)
+		}
+		principals = append(principals, of)
 		return true
+	})
+	if principals != nil {
+		statement["Principal"] = principals
 	}
-	m.nested(s, "principals", principals)
-	m.nested(s, "not_principals", principals)
+	m.nested(s, "not_principals", func(*hclsyntax.Body) bool {
+		statement["NotPrincipal"] = tfLeaf{}
+		return true
+	})
 	return statementGrants(statement)
 }
 
@@ -257,8 +290,9 @@ func (m *tfModule) nested(body *hclsyntax.Body, kind string, do func(*hclsyntax.
 }
 
 // statementGrants returns the secrets that an IAM statement lets the holder of its
-// policy read. A Deny, NotAction or NotResource gives none, nor does a statement
-// with principals, which is part of a resource's policy. Conditions are ignored. On
+// policy read. A Deny, NotAction, NotResource or NotPrincipal gives none. A statement
+// with principals is part of a resource's policy, and gives those that are roles or
+// users of the module instead. Conditions are ignored. On
 // every resource, only an action of Secrets Manager counts: an administrator, who may
 // do everything, says nothing about secrets.
 func statementGrants(s map[string]any) tfGrants {
@@ -268,7 +302,7 @@ func statementGrants(s map[string]any) tfGrants {
 	}) {
 		return tfGrants{}
 	}
-	for _, key := range []string{"NotAction", "NotResource", "Principal", "NotPrincipal"} {
+	for _, key := range []string{"NotAction", "NotResource", "NotPrincipal"} {
 		if s[key] != nil {
 			return tfGrants{}
 		}
@@ -284,6 +318,16 @@ func statementGrants(s map[string]any) tfGrants {
 		return tfGrants{}
 	}
 	var out tfGrants
+	if s["Principal"] != nil {
+		for _, p := range asList(s["Principal"]) {
+			of, _ := p.(map[string]any)
+			for _, id := range asList(of["AWS"]) {
+				reader, _ := id.(tfLeaf)
+				out.readers = append(out.readers, reader.readers...)
+			}
+		}
+		return out
+	}
 	for _, r := range asList(s["Resource"]) {
 		resource, _ := r.(tfLeaf)
 		out.secrets = append(out.secrets, resource.secrets...)

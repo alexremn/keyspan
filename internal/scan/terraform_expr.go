@@ -83,6 +83,7 @@ type tfLeaf struct {
 	text    string       // "" when it is not known
 	secrets []graph.Node // the secrets it refers to
 	every   bool         // it is every secret, as in the resources of a policy
+	readers []string     // the IAM roles and users it refers to, as a principal does
 }
 
 // tfEverySecret matches what stands for every secret, at least of one account and
@@ -141,6 +142,7 @@ func (m *tfModule) dataAt(expr hclsyntax.Expression, depth int) any {
 		leaf.every = tfEverySecret.MatchString(m.partText(e)) // its region may not be known
 	}
 	leaf.text, leaf.secrets = m.text(expr), m.secretsIn(expr)
+	leaf.readers = m.refs(expr, tfRole, tfUser)
 	leaf.every = leaf.every || tfEverySecret.MatchString(leaf.text)
 	return leaf
 }
@@ -248,6 +250,7 @@ func (m *tfModule) fromJSONString(s string, parts []hclsyntax.Expression, depth 
 			return m.dataAt(parts[i], depth)
 		}
 		leaf.secrets = append(leaf.secrets, m.secretsIn(parts[i])...)
+		leaf.readers = append(leaf.readers, m.refs(parts[i], tfRole, tfUser)...)
 		text := m.text(parts[i])
 		if text != "" && len(leaf.text) <= maxSecretName {
 			leaf.text = strings.Replace(leaf.text, match[0], text, 1)

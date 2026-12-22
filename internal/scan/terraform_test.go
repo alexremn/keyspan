@@ -427,6 +427,84 @@ func TestTerraformReadersOfEverySecret(t *testing.T) {
 	}
 }
 
+func TestTerraformReadersThatThePolicyOfASecretNames(t *testing.T) {
+	const (
+		app    = "aws_iam_role.app references prod/db"
+		bot    = "aws_iam_user.bot references prod/db"
+		read   = `Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = "*"`
+		roleID = "aws_iam_role.app.arn"
+	)
+	on := func(policy string) string {
+		return "resource \"aws_secretsmanager_secret_policy\" \"p\" {\n  secret_arn = aws_secretsmanager_secret.db.arn\n  policy = " + policy + "\n}\n"
+	}
+	statement := func(s string) string { return on("jsonencode({ Statement = [" + s + "] })") }
+	principal := func(p string) string { return statement("{ Principal = " + p + ", " + read + " }") }
+	heredoc := func(p string) string {
+		return on("<<EOF\n{\"Statement\": [{\"Effect\": \"Allow\", \"Principal\": " + p + ", \"Action\": \"secretsmanager:*\", \"Resource\": \"*\"}]}\nEOF")
+	}
+	block := func(kind, identifiers string) string {
+		return "    principals {\n      type = \"" + kind + "\"\n      identifiers = [" + identifiers + "]\n    }\n"
+	}
+	document := func(s string) string {
+		return "data \"aws_iam_policy_document\" \"d\" {\n  statement {\n    actions = [\"secretsmanager:GetSecretValue\"]\n    resources = [\"*\"]\n" + s + "  }\n}\n"
+	}
+	const d = "data.aws_iam_policy_document.d.json"
+	tests := []struct {
+		name, content string
+		want          []string
+	}{
+		{"role", principal("{ AWS = " + roleID + " }"), []string{app}},
+		{"user", principal("{ AWS = aws_iam_user.bot.arn }"), []string{bot}},
+		{"both", principal("{ AWS = [" + roleID + ", aws_iam_user.bot.arn] }"), []string{app, bot}},
+		{"role by its name in an ARN", principal(`{ AWS = "arn:aws:iam::1:role/${aws_iam_role.app.name}" }`), []string{app}},
+		{"each of a list", principal("{ AWS = [for r in [aws_iam_role.app] : r.arn] }"), []string{app}},
+		{"heredoc", heredoc(`{"AWS": "${` + roleID + `}"}`), []string{app}},
+		{"heredoc with a name in an ARN", heredoc(`{"AWS": ["arn:aws:iam::1:role/${aws_iam_role.app.name}"]}`), []string{app}},
+		{"document", on(d) + document(block("AWS", roleID)), []string{app}},
+		{"document with two kinds of principals", on(d) + document(block("Service", `"ecs.amazonaws.com"`)+block("AWS", roleID)), []string{app}},
+		{"document with a dynamic principal", on(d) + document("    dynamic \"principals\" {\n      for_each = ["+roleID+"]\n      content {\n        type = \"AWS\"\n        identifiers = [principals.value]\n      }\n    }\n"), []string{app}},
+		{"document built from another", on("data.aws_iam_policy_document.all.json") + "data \"aws_iam_policy_document\" \"all\" {\n  source_policy_documents = [" + d + "]\n}\n" + document(block("AWS", roleID)), []string{app}},
+		{"beside an exact grant", principal("{ AWS = "+roleID+" }") + "resource \"aws_iam_role_policy\" \"r\" {\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }] })\n}\n", []string{app}},
+
+		{"another action", statement("{ Principal = { AWS = " + roleID + " }, Effect = \"Allow\", Action = \"secretsmanager:DescribeSecret\", Resource = \"*\" }"), nil},
+		{"denied", statement("{ Principal = { AWS = " + roleID + " }, Effect = \"Deny\", Action = \"*\", Resource = \"*\" }"), nil},
+		{"all but the role", statement("{ NotPrincipal = { AWS = " + roleID + " }, " + read + " }"), nil},
+		{"document for all but the role", on(d) + document(strings.Replace(block("AWS", roleID), "principals", "not_principals", 1)), nil},
+		{"all other actions", statement("{ Principal = { AWS = " + roleID + " }, Effect = \"Allow\", NotAction = \"iam:*\", Resource = \"*\" }"), nil},
+		{"role in a condition", statement("{ Principal = \"*\", " + read + ", Condition = { ArnEquals = { \"aws:PrincipalArn\" = " + roleID + " } } }"), nil},
+		{"everyone", principal(`"*"`), nil},
+		{"everyone in AWS", principal(`{ AWS = "*" }`), nil},
+		{"account", principal(`{ AWS = "arn:aws:iam::1:root" }`), nil},
+		{"service", principal(`{ Service = "ecs.amazonaws.com" }`), nil},
+		{"role that is only text", principal(`{ AWS = "arn:aws:iam::1:role/app" }`), nil},
+		{"no principal", statement("{ " + read + " }"), nil},
+		{"trust policy of a role", "resource \"aws_iam_role\" \"x\" {\n  assume_role_policy = jsonencode({ Statement = [{ Principal = { AWS = " + roleID + " }, " + read + " }] })\n}\n", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, links, warnings := tfScan(t, map[string]string{"db.tf": tfDB + tfOther, "use.tf": tt.content})
+			if !slices.Equal(links, tt.want) {
+				t.Errorf("links = %q, want %q", links, tt.want)
+			}
+			if len(warnings) > 0 {
+				t.Errorf("warnings = %q", warnings)
+			}
+		})
+	}
+	for name, policy := range map[string]string{
+		"jsonencode": "jsonencode({ Statement = [{ Principal = { AWS = " + roleID + " }, " + read + " }] })",
+		"document":   d,
+		"heredoc":    "<<EOF\n{\"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"${" + roleID + "}\"}, \"Action\": \"*\", \"Resource\": \"*\"}]}\nEOF",
+	} {
+		t.Run("argument of the secret as "+name, func(t *testing.T) {
+			_, links, _ := tfScan(t, map[string]string{"db.tf": tfOther + strings.Replace(tfDB, "}\n", "  policy = "+policy+"\n}\n", 1), "d.tf": document(block("AWS", roleID))})
+			if !slices.Equal(links, []string{app}) {
+				t.Errorf("links = %q, want %q", links, app)
+			}
+		})
+	}
+}
+
 func TestTerraformAnExactGrantBeatsOneOnEverySecret(t *testing.T) {
 	policy := func(name, resource string) string {
 		return "resource \"aws_iam_role_policy\" \"" + name + "\" {\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:*\", Resource = " + resource + " }] })\n}\n"
