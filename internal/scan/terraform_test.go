@@ -742,6 +742,10 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 		lists[fmt.Sprintf("f%d/a.tf", i)] = "#"
 	}
 	lists["d.tf"] = document("f([" + all.String() + "])")
+	var manyAttributes []string
+	for i := range 5000 {
+		manyAttributes = append(manyAttributes, fmt.Sprintf("  a%d = 1\n", i))
+	}
 	// everyKind reads loop four times: each attribute asks something else of its items.
 	everyKind := func(loop string) map[string]string {
 		return map[string]string{
@@ -791,6 +795,10 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 			"t.tf": "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = [for x in local.l : local.j]\n}\n",
 		}, false},
 		{"many modules beside many names", modules, false},
+		{"a role of many attributes, many times", map[string]string{
+			"l.tf": "locals {\n  l = [" + strings.Repeat("1,", 30000) + "]\n}\n",
+			"r.tf": "resource \"aws_iam_role\" \"r\" {\n  for_each = local.l\n" + strings.Join(manyAttributes, "") + "}\n",
+		}, true},
 		{"one module many times beside many names", map[string]string{"l.tf": oneModule, "calls.tf": calls, "f0/a.tf": "#", "d.tf": document("f(local.x)")}, true},
 		{"one module many times beside many names, read many times", map[string]string{"l.tf": oneModule, "calls.tf": calls, "f0/a.tf": "#", "d.tf": document(strings.Repeat("f(local.x),", 5000))}, false},
 		{"many lists of the same modules beside many names", lists, false},

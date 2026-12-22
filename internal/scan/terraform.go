@@ -81,7 +81,7 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 	work := maxTerraformWork
 	const tooMuchWork = "too many references between locals and policies in this folder; the rest are ignored"
 
-	flows := &tfFlows{into: map[tfPort][]tfFlow{}, called: map[tfPort]bool{}, found: map[tfPort][]graph.Node{}}
+	flows := &tfFlows{into: map[tfPort][]tfFlow{}, called: map[tfPort]bool{}, found: map[tfPort][]graph.Node{}, policies: newTFPolicyUses()}
 	secrets := map[string]map[string][]graph.Node{} // tfModule.secretOf of each folder
 	cut := map[string]bool{}                        // the folders that ran out of work
 	full := false
@@ -93,8 +93,11 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 		m.secretNodes(out)
 		secrets[dir] = m.secretOf
 		m.hideDefaults()
-		handed := full || m.handOver(flows) && m.usePolicies(flows)
-		flows.partial = flows.partial || !handed || work <= 0
+		handed := full || m.handOver(flows)
+		if full || !handed || work <= 0 || m.skipped {
+			flows.policies.partial = true
+		}
+		m.usePolicies(flows.policies)
 		switch {
 		case work <= 0:
 			cut[dir] = true
@@ -104,6 +107,8 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 			s.opts.warn(dir, fmt.Sprintf("over %d secrets handed between modules in this scan; the rest are ignored", maxTerraformFlows))
 		}
 	}
+
+	flows.policies.settle(flows)
 
 	tooManyLinks := fmt.Sprintf("over %d readers of secrets in this scan; the rest are ignored", maxTerraformLinks)
 	// A folder is parsed again, as all of them do not fit in memory.
@@ -148,11 +153,16 @@ func (s *terraformScanner) load(dir string, files []tfFile, folders map[string]b
 	size := 0
 	for _, f := range files {
 		src := s.read(f.path, f.rel)
+		m.skipped = m.skipped || src == nil
 		if size += len(src); size > maxModuleSize {
+			m.skipped = true
 			s.opts.warn(dir, fmt.Sprintf("over %d MB of Terraform in one folder; the rest are ignored", maxModuleSize>>20))
 			break
 		}
-		if body := s.parse(src, f.rel); body != nil && !m.add(body, f.rel) {
+		if body := s.parse(src, f.rel); body == nil {
+			m.skipped = true
+		} else if !m.add(body, f.rel) {
+			m.skipped = true
 			s.opts.warn(f.rel, fmt.Sprintf("a name over %d characters; ignored", maxTerraformName))
 		}
 	}
@@ -295,6 +305,7 @@ type tfModule struct {
 	grants    map[string]tfGrants // see documentGrants
 	calls     map[string]string   // the folders of the modules it calls, by name
 	flows     *tfFlows            // nil in the first pass
+	skipped   bool                // a part of its files was not read
 }
 
 func newTFModule(repo, dir string, work *int) *tfModule {
