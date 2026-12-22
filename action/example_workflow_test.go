@@ -56,7 +56,7 @@ func TestExample73WorkflowUsesActionWithSafeDefaults(t *testing.T) {
 	for _, job := range wf.Jobs {
 		for _, step := range job.Steps {
 			switch step.Uses {
-			case "actions/checkout@v4":
+			case "actions/checkout@v7":
 				sawCheckout = true
 			case "alexremn/keyspan/action@v1.6.0":
 				sawAction = true
@@ -65,7 +65,7 @@ func TestExample73WorkflowUsesActionWithSafeDefaults(t *testing.T) {
 		}
 	}
 	if !sawCheckout {
-		t.Errorf("example workflow must check out the repo (actions/checkout@v4)")
+		t.Errorf("example workflow must check out the repo (actions/checkout@v7)")
 	}
 	if !sawAction {
 		t.Errorf("example workflow must reference alexremn/keyspan/action@v1.6.0")
