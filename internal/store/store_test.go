@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -829,6 +830,11 @@ func TestOpenLeavesAnotherFileAlone(t *testing.T) {
 		{"no version", otherDB("", false)},
 		{"another version", otherDB("PRAGMA user_version=7;", false)},
 		{"our version", otherDB(fmt.Sprintf("PRAGMA user_version=%d;", schemaVersion), false)},
+		{"one byte", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"closed WAL", otherDB("PRAGMA journal_mode=WAL;", false)},
 		{"schema in the WAL", otherDB("PRAGMA journal_mode=WAL;", true)},
 	}
@@ -840,12 +846,21 @@ func TestOpenLeavesAnotherFileAlone(t *testing.T) {
 			if err := os.Chmod(path, 0o644); err != nil {
 				t.Fatal(err)
 			}
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(path, link); err != nil {
+				t.Fatal(err)
+			}
 			before, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
+			filesBefore := storeDirNames(t, path)
 
 			// Act
+			if s, err := Open(link); err == nil {
+				s.Close()
+				t.Error("Open accepted a link to a file that is not a keyspan database")
+			}
 			s, err := Open(path)
 
 			// Assert
@@ -866,6 +881,9 @@ func TestOpenLeavesAnotherFileAlone(t *testing.T) {
 			}
 			if !bytes.Equal(before, after) || info.Mode().Perm() != 0o644 {
 				t.Errorf("file changed: same content %v, mode %v", bytes.Equal(before, after), info.Mode().Perm())
+			}
+			if got := storeDirNames(t, path); !reflect.DeepEqual(got, filesBefore) {
+				t.Errorf("files beside it = %v, want %v", got, filesBefore)
 			}
 		})
 	}
@@ -942,5 +960,53 @@ func TestOpenRecoversANewDBWhoseSchemaIsInTheWAL(t *testing.T) {
 	defer again.Close()
 	if !bytes.Equal(again.Salt(), s.Salt()) {
 		t.Error("the salt changed")
+	}
+}
+
+// storeDirNames lists the folder path is in.
+func storeDirNames(t *testing.T, path string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestConcurrentFirstOpensShareOneDB(t *testing.T) {
+	for range 5 {
+		// Arrange
+		path := filepath.Join(t.TempDir(), "new.db")
+		const openers = 6
+		salts, errs := make([]string, openers), make([]error, openers)
+		var wg sync.WaitGroup
+
+		// Act
+		for i := range openers {
+			wg.Go(func() {
+				s, err := Open(path)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				salts[i] = string(s.Salt())
+				errs[i] = s.Close()
+			})
+		}
+		wg.Wait()
+
+		// Assert
+		for i := range openers {
+			if errs[i] != nil {
+				t.Fatalf("Open: %v", errs[i])
+			}
+			if salts[i] != salts[0] {
+				t.Fatal("two openers got different salts")
+			}
+		}
 	}
 }

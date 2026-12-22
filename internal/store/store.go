@@ -13,12 +13,14 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/alexremn/keyspan/internal/graph"
-	_ "modernc.org/sqlite" // modernc.org/sqlite: registers the database/sql "sqlite" driver
+	"modernc.org/sqlite" // also registers the database/sql "sqlite" driver
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 //go:embed schema.sql
@@ -32,6 +34,9 @@ const saltBytes = 32
 
 // toolVersion is recorded in the runs table; overridden by the binary at wiring time.
 const toolVersion = "dev"
+
+// busyTimeout is how long Open waits for other processes; the DSNs repeat it.
+const busyTimeout = 5 * time.Second
 
 // Store wraps a SQLite-backed keyspan graph database.
 type Store struct {
@@ -50,25 +55,33 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 
-	dsn := sqliteURI(path) + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=secure_delete(1)"
+	dsn := sqliteURI(path) + "?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=secure_delete(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
 
-	if err := initSchema(db); err != nil {
-		db.Close()
-		return nil, err
+	// SQLite does not wait for busy_timeout when several processes switch a new
+	// file to WAL at once.
+	deadline := time.Now().Add(busyTimeout)
+	salt, err := loadOrInit(db)
+	for isBusy(err) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		salt, err = loadOrInit(db)
 	}
-
-	salt, err := loadOrCreateSalt(db)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
 
 	return &Store{db: db, salt: salt}, nil
+}
+
+// isBusy reports whether err is SQLite's "database is locked".
+func isBusy(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_BUSY
 }
 
 // sqliteURI returns a "file:" URI naming exactly path, so SQLite opens the 0600
@@ -83,10 +96,15 @@ func sqliteURI(path string) string {
 	return "file:" + p
 }
 
+// minSQLiteSize is SQLite's smallest page. It takes a file of one byte for an
+// empty one and would overwrite it.
+const minSQLiteSize = 512
+
 // checkFile refuses a file that is not a keyspan DB before anything changes its
 // mode or content. A missing or empty file is fine, and so is a DB without tables.
 func checkFile(path string) error {
-	info, err := os.Stat(path)
+	// SQLite keeps the -wal file beside the file itself, not beside a link to it.
+	path, info, err := statTarget(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -98,6 +116,10 @@ func checkFile(path string) error {
 	}
 	if info.Size() == 0 {
 		return nil
+	}
+
+	if info.Size() < minSQLiteSize {
+		return fmt.Errorf("%q is not a keyspan database", path)
 	}
 
 	// A read-only connection to a WAL DB creates a missing -wal file and leaves it
@@ -123,6 +145,16 @@ func checkFile(path string) error {
 	return nil
 }
 
+// statTarget is os.Stat that also returns the path with its links resolved.
+func statTarget(path string) (string, fs.FileInfo, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return path, nil, err
+	}
+	info, err := os.Stat(target)
+	return target, info, err
+}
+
 // ensureFile creates the DB file with 0600 if it does not exist, else fixes perms.
 func ensureFile(path string) error {
 	f, err := os.OpenFile(path, os.O_CREATE, 0o600)
@@ -138,57 +170,101 @@ func ensureFile(path string) error {
 	return nil
 }
 
-// initSchema checks PRAGMA user_version: 0 -> create schema + set schemaVersion;
-// schemaVersion -> ok; anything else -> refuse with a hint to delete the DB file.
-func initSchema(db *sql.DB) error {
+// loadOrInit returns the salt of a keyspan DB. In a new DB it first writes the
+// schema and a salt, in one transaction, so that processes that open it at the
+// same time agree on them. Only that takes the write lock.
+func loadOrInit(db *sql.DB) ([]byte, error) {
+	version, err := readVersion(db)
+	if err != nil {
+		return nil, err
+	}
+	if version == schemaVersion {
+		if salt, err := readSalt(db); !errors.Is(err, sql.ErrNoRows) {
+			return salt, err
+		}
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := initSchema(tx); err != nil {
+		return nil, err
+	}
+	salt, err := loadOrCreateSalt(tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit schema: %w", err)
+	}
+	return salt, nil
+}
+
+// rowQuerier is a *sql.DB or a *sql.Tx.
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// readVersion returns PRAGMA user_version: 0 for a new DB, else schemaVersion. Any
+// other version is refused with a hint to delete the DB file.
+func readVersion(q rowQuerier) (int, error) {
 	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
+	if err := q.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read user_version: %w", err)
 	}
-	switch version {
-	case 0:
-		if _, err := db.Exec(schemaSQL); err != nil {
-			return fmt.Errorf("create schema: %w", err)
-		}
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-			return fmt.Errorf("set user_version: %w", err)
-		}
-		return nil
-	case schemaVersion:
-		return nil
-	default:
-		return fmt.Errorf("db schema version %d != expected %d; delete the DB file, then scan and ingest again", version, schemaVersion)
+	if version != 0 && version != schemaVersion {
+		return 0, fmt.Errorf("db schema version %d != expected %d; delete the DB file, then scan and ingest again", version, schemaVersion)
 	}
+	return version, nil
+}
+
+// initSchema creates the schema in a new DB.
+func initSchema(tx *sql.Tx) error {
+	version, err := readVersion(tx)
+	if err != nil || version == schemaVersion {
+		return err
+	}
+	if _, err := tx.Exec(schemaSQL); err != nil {
+		return fmt.Errorf("create schema: %w", err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return fmt.Errorf("set user_version: %w", err)
+	}
+	return nil
+}
+
+// readSalt reads meta.db_salt; the error is sql.ErrNoRows when there is none.
+func readSalt(q rowQuerier) ([]byte, error) {
+	var hexSalt string
+	if err := q.QueryRow("SELECT value FROM meta WHERE key = 'db_salt'").Scan(&hexSalt); err != nil {
+		return nil, fmt.Errorf("read salt: %w", err)
+	}
+	raw, err := hex.DecodeString(hexSalt)
+	if err != nil {
+		return nil, fmt.Errorf("decode salt: %w", err)
+	}
+	return raw, nil
 }
 
 // loadOrCreateSalt reads meta.db_salt, generating + storing it on first init.
-func loadOrCreateSalt(db *sql.DB) ([]byte, error) {
-	var hexSalt string
-	err := db.QueryRow("SELECT value FROM meta WHERE key = 'db_salt'").Scan(&hexSalt)
-	switch {
-	case err == sql.ErrNoRows:
-		raw := make([]byte, saltBytes)
-		if _, rerr := rand.Read(raw); rerr != nil {
-			return nil, fmt.Errorf("generate salt: %w", rerr)
-		}
-		hexSalt = hex.EncodeToString(raw)
-		now := time.Now().UTC().Format(time.RFC3339)
-		if _, ierr := db.Exec(
-			"INSERT INTO meta(key, value) VALUES ('db_salt', ?), ('created_at', ?), ('tool_version', ?)",
-			hexSalt, now, toolVersion,
-		); ierr != nil {
-			return nil, fmt.Errorf("store meta: %w", ierr)
-		}
-		return raw, nil
-	case err != nil:
-		return nil, fmt.Errorf("read salt: %w", err)
-	default:
-		raw, derr := hex.DecodeString(hexSalt)
-		if derr != nil {
-			return nil, fmt.Errorf("decode salt: %w", derr)
-		}
-		return raw, nil
+func loadOrCreateSalt(tx *sql.Tx) ([]byte, error) {
+	salt, err := readSalt(tx)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return salt, err
 	}
+	raw := make([]byte, saltBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, fmt.Errorf("generate salt: %w", err)
+	}
+	if _, err := tx.Exec(
+		"INSERT INTO meta(key, value) VALUES ('db_salt', ?), ('created_at', ?), ('tool_version', ?)",
+		hex.EncodeToString(raw), time.Now().UTC().Format(time.RFC3339), toolVersion,
+	); err != nil {
+		return nil, fmt.Errorf("store meta: %w", err)
+	}
+	return raw, nil
 }
 
 // Salt returns the per-DB HMAC salt.
