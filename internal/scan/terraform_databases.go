@@ -89,7 +89,7 @@ type tfLoop struct {
 // What the search counts as: a part that is read, and a loop around a variable.
 const (
 	tfPartCost = 32
-	tfLoopCost = 1
+	tfLoopCost = 8
 )
 
 // read looks for passwords in e, from whose value taken is taken.
