@@ -120,7 +120,7 @@ func blockAddress(t hcl.Traversal, kind string) string {
 
 // secretsIn returns the secrets that expr refers to, also through other modules.
 func (m *tfModule) secretsIn(expr hclsyntax.Expression) []graph.Node {
-	out, ports := m.origins(expr)
+	out, ports, _ := m.origins(expr)
 	for _, p := range ports {
 		if secrets := m.handed(p); m.spend(tfStepCost * len(secrets)) {
 			out = append(out, secrets...)

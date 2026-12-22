@@ -32,7 +32,9 @@ Each stage is a package with one responsibility and a typed boundary:
   `jsonencode` or JSON in a heredoc. The consumer is the role, user or group it
   is attached to, else the policy itself, or the document when it is handed to a
   module or an output. A permissions boundary grants nothing: a policy that is
-  one in any module, and is attached in none, is left out. A statement with
+  one in any module is left out, unless something else refers to it, such as an
+  attachment, another resource or an output that no module of the scan reads. It
+  is listed when that is not known, as after a file that was skipped. A statement with
   principals counts only in the policy of a secret, where the consumers are the
   roles and users of the folder that it names. A policy that allows an action of
   Secrets Manager on every secret (`*`) is linked to all Terraform secrets under
@@ -51,7 +53,8 @@ Each stage is a package with one responsibility and a typed boundary:
   folder that grows with its size. When both are used up, the folder's other
   readers are ignored, and only names that are written out are known. A scan
   also stops at 50,000 secrets handed between modules. Each of these limits
-  gives a warning.
+  gives a warning. The search for boundaries has limits of its own, which give
+  none: past them, boundaries are listed.
 - **Code owners** (`scan.CodeOwners`) runs once per scanned root, after its
   scanners. It takes each consumer's files from the locations of its structural
   edges and adds an `owned_by` edge to every owner that the last matching

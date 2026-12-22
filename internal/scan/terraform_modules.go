@@ -29,8 +29,8 @@ const (
 var tfCallArgs = []string{"source", "version", "count", "for_each", "providers", "depends_on"}
 
 // tfPort is a variable ("var.<name>") or an output ("output.<name>") of the module
-// in a folder, or only the entry of it that is called key. It is also a policy there,
-// by its address, as modules hand those to each other too.
+// in a folder, or only the entry of it that is called key. A policy is one too, by its
+// address, and tfWholeModule.
 type tfPort struct{ folder, name, key string }
 
 // tfFlow is what one expression hands to a port: secrets, and what other ports get.
@@ -39,6 +39,8 @@ type tfFlow struct {
 	secrets []graph.Node
 	from    []tfPort
 	same    bool // it is all of from[0], so an entry of one is that entry of the other
+	// policies are of the folder the expression is in, or tfWholeModule.
+	policies []tfPort
 }
 
 // tfFlows has what the modules of a scan hand to each other. The first pass over
@@ -50,9 +52,8 @@ type tfFlows struct {
 	// called has the variables that a call hands something to.
 	called map[tfPort]bool
 	found  map[tfPort][]graph.Node // see handed
-	// limited and granted are what is behind tfLimits and tfGranted; see onlyLimits.
-	limited, granted map[tfPort]bool
-	partial          bool // something was left out
+	// policies has what the modules do with policies.
+	policies *tfPolicyUses
 }
 
 // callee returns the folder that a module block calls, when it is one of folders.
@@ -113,7 +114,7 @@ func (m *tfModule) flow(flows *tfFlows, port tfPort, expr hclsyntax.Expression) 
 	object, ok := value.(*hclsyntax.ObjectConsExpr)
 	if !ok {
 		f := tfFlow{}
-		f.secrets, f.from = m.origins(expr)
+		f.secrets, f.from, f.policies = m.origins(expr)
 		if t, ok := value.(*hclsyntax.ScopeTraversalExpr); ok && len(f.from) == 1 {
 			_, whole := m.port(t.Traversal)
 			f.same = whole
@@ -122,7 +123,7 @@ func (m *tfModule) flow(flows *tfFlows, port tfPort, expr hclsyntax.Expression) 
 	}
 	for _, item := range object.Items {
 		f := tfFlow{key: m.key(item.KeyExpr, 0)}
-		f.secrets, f.from = m.origins(item.ValueExpr)
+		f.secrets, f.from, f.policies = m.origins(item.ValueExpr)
 		if !m.addFlow(flows, port, f) {
 			return false
 		}
@@ -131,15 +132,20 @@ func (m *tfModule) flow(flows *tfFlows, port tfPort, expr hclsyntax.Expression) 
 }
 
 func (m *tfModule) addFlow(flows *tfFlows, port tfPort, f tfFlow) bool {
+	if uses := flows.policies; uses.handed+len(f.policies) > maxTerraformFlows {
+		uses.partial = true
+		f.policies = nil
+	}
+	flows.policies.handed += len(f.policies)
 	n := len(f.secrets) + len(f.from)
-	if n == 0 {
+	if n+len(f.policies) == 0 {
 		return m.spend(tfStepCost)
 	}
 	if flows.size += n; flows.size > maxTerraformFlows {
 		return false
 	}
 	flows.into[port] = append(flows.into[port], f)
-	return m.spend(tfStepCost * n)
+	return m.spend(tfStepCost * (n + len(f.policies)))
 }
 
 // port returns the port that t reads, and whether t is all of it. It is the zero
@@ -175,14 +181,21 @@ func (m *tfModule) port(t hcl.Traversal) (tfPort, bool) {
 	return p, true
 }
 
-// origins returns the secrets that expr refers to in its module, and the variables,
-// outputs of modules and policies that it reads.
-func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, ports []tfPort) {
+// origins returns the secrets that expr refers to in its module, the variables and
+// outputs of modules that it reads, and the policies: those of the module, and
+// tfWholeModule for each module that is not read by an output.
+func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, ports, policies []tfPort) {
 	seen := map[tfPort]bool{}
 	add := func(p tfPort) {
 		if p.name != "" && !seen[p] && m.spend(tfStepCost) {
 			seen[p] = true
 			ports = append(ports, p)
+		}
+	}
+	addPolicy := func(p tfPort) {
+		if !seen[p] && m.spend(tfStepCost) {
+			seen[p] = true
+			policies = append(policies, p)
 		}
 	}
 	found, looked := map[string]bool{}, map[string]bool{}
@@ -220,7 +233,7 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 			}
 		}
 		if a := blockAddress(t, tfPolicy); a != "" {
-			add(tfPort{folder: m.dir, name: a})
+			addPolicy(tfPort{folder: m.dir, name: a})
 			return nil
 		}
 		if t.RootName() == "module" && !hasOutput(t) {
@@ -230,6 +243,7 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 				return nil
 			}
 			whole[folder] = true
+			addPolicy(tfPort{folder: folder, name: tfWholeModule})
 			for _, name := range names() { // as in module.x[*].arn
 				if name = "output." + name; len(name) <= maxTerraformName {
 					add(tfPort{folder: folder, name: name})
@@ -244,7 +258,7 @@ func (m *tfModule) origins(expr hclsyntax.Expression) (secrets []graph.Node, por
 	if len(secrets) > 1 { // a version can be found in two ways
 		secrets = unique(secrets)
 	}
-	return secrets, ports
+	return secrets, ports, policies
 }
 
 // lookup adds the secret that a data block, or a version of a secret, names, and
@@ -300,28 +314,18 @@ func (m *tfModule) handed(port tfPort) []graph.Node {
 	if found, ok := m.flows.found[port]; ok {
 		return found
 	}
-	secrets, _, all := m.behind(port)
-	secrets = unique(secrets)
-	if all {
-		m.flows.found[port] = secrets
-	}
-	return secrets
-}
-
-// behind follows what a port gets back through all modules of the scan. It returns the
-// secrets, which can repeat, and the ports on the way, and reports whether that is all.
-func (m *tfModule) behind(port tfPort) (secrets []graph.Node, seen map[tfPort]bool, all bool) {
-	seen = map[tfPort]bool{port: true}
+	var out []graph.Node
+	seen := map[tfPort]bool{port: true}
 	for todo := []tfPort{port}; len(todo) > 0; todo = todo[1:] {
 		p := todo[0]
 		for _, f := range m.flows.into[tfPort{folder: p.folder, name: p.name}] {
 			if !m.spend(tfStepCost * (1 + len(f.secrets) + len(f.from))) {
-				return secrets, seen, false
+				return unique(out)
 			}
 			if f.key != "" && p.key != "" && f.key != p.key {
 				continue
 			}
-			secrets = append(secrets, f.secrets...)
+			out = append(out, f.secrets...)
 			for _, from := range f.from {
 				if f.same {
 					from.key = p.key
@@ -333,7 +337,8 @@ func (m *tfModule) behind(port tfPort) (secrets []graph.Node, seen map[tfPort]bo
 			}
 		}
 	}
-	return secrets, seen, true
+	m.flows.found[port] = unique(out)
+	return m.flows.found[port]
 }
 
 // hideDefaults makes a variable that a call sets stand for the secrets it gets, also

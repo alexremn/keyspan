@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A policy that is only a permissions boundary was listed as a reader when another
-  module sets the boundary. One that is a boundary in its own module and attached in
-  another was left out.
+  module sets the boundary. One that is a boundary in its own module and used in
+  another way too, such as attached in another module, was left out. A policy is now
+  left out only when each use of it is known to be a boundary.
 - The password of a database read through `data "aws_db_instance"` or
   `data "aws_rds_cluster"` had no readers.
 - A database whose `manage_master_user_password` is false through a local, or is the
