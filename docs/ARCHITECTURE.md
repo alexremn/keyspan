@@ -97,8 +97,9 @@ recomputes correlation over the current graph.
   jobs, as the runner evaluates it in every job; jobs that call a reusable
   workflow have no `env` and do not count. An environment
   text over about 500 characters is shortened and kept apart per job. A
-  scan stops at 50,000 references to GitHub secrets with a warning, and the
-  Action's comment then says that it is incomplete.
+  scan stops at 50,000 references to GitHub secrets or 200,000 uses of Kubernetes
+  Secrets with a warning, and the Action's comment then says that it is
+  incomplete.
 - **Known limit:** a workflow does not show whether an environment defines a
   secret, so keyspan does not say which value a job gets: equal names in the
   environments and in the repository are linked by `name-match` at 0.55.
