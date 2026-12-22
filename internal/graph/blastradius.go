@@ -191,7 +191,7 @@ func (g *Graph) BlastRadius(startID string, minConfidence float64) QueryResult {
 	best := g.widestPaths(startID, minConfidence, func(at place, e Edge) (place, bool) {
 		next := place{id: otherEnd(e, at.id), stage: at.stage}
 		switch {
-		case at.stage == stageDown && g.nodes[next.id].Attrs["surface"] == "store":
+		case at.stage == stageDown && IsBackendKey(g.nodes[next.id]):
 			return next, false
 		case e.Provenance.RuleID != RuleReferenceChain:
 			return next, true

@@ -158,7 +158,7 @@ func TestNameMatchHubIsNotABackendKey(t *testing.T) {
 		}
 		return graph.Node{ID: id, Type: graph.NodeSecret, Name: "db", Attrs: attrs}
 	}
-	key, key2, secret, finding := node("1", "store", ""), node("2", "store", ""), node("3", "k8s", ""), node("0", "", "match")
+	key, key2, secret, finding := node("1", "store", ""), node("2", "terraform", ""), node("3", "k8s", ""), node("0", "", "match")
 	for _, tt := range []struct {
 		name  string
 		nodes []graph.Node
@@ -180,6 +180,30 @@ func TestNameMatchHubIsNotABackendKey(t *testing.T) {
 				if e.Src != tt.want {
 					t.Errorf("hub = %s, want %s", e.Src, tt.want)
 				}
+			}
+		})
+	}
+}
+
+func TestNameMatchSkipsASecretWithoutAName(t *testing.T) {
+	// Every Terraform module can have a secret at the same address.
+	node := func(id, name, unnamed string) graph.Node {
+		attrs := map[string]string{"surface": "terraform"}
+		if unnamed != "" {
+			attrs["unnamed"] = unnamed
+		}
+		return graph.Node{ID: id, Type: graph.NodeSecret, Name: name, Attrs: attrs}
+	}
+	for _, tt := range []struct {
+		name, unnamed string
+		want          int
+	}{{"addresses", "true", 0}, {"names", "", 1}} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := graph.New()
+			g.AddNode(node("1", "aws_secretsmanager_secret.this", tt.unnamed))
+			g.AddNode(node("2", "aws_secretsmanager_secret.this", tt.unnamed))
+			if edges := (nameMatch{}).Apply(g); len(edges) != tt.want {
+				t.Errorf("got %d edges, want %d", len(edges), tt.want)
 			}
 		})
 	}

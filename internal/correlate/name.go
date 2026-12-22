@@ -23,7 +23,8 @@ func (r nameMatch) Apply(g *graph.Graph) []graph.Edge {
 	byGrade := map[string][]graph.Node{}
 	for _, n := range g.Nodes() {
 		// A finding named after its rule says nothing about which secret it is.
-		if n.Type != graph.NodeSecret || n.Attrs["name_source"] == "rule" {
+		// Nor does the address of a Terraform secret whose name is not known.
+		if n.Type != graph.NodeSecret || n.Attrs["name_source"] == "rule" || n.Attrs["unnamed"] != "" {
 			continue
 		}
 		grade := normalize.NameGrade(n.Name, r.aggressive)
