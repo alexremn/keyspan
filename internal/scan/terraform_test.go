@@ -713,11 +713,25 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 	}
 	modules["calls.tf"] = calls
 	modules["r.tf"] = document("f([" + called + attrs.String() + "])")
+	// everyKind reads loop four times: each attribute asks something else of its items.
+	everyKind := func(loop string) map[string]string {
+		return map[string]string{
+			"r.tf": tfDatabase,
+			"l.tf": "locals {\n  x = [aws_db_instance.main, [for v in " + loop + " : [v, v.secret_arn, v.master_user_secret, v.z]]]\n}\n",
+			"d.tf": document(strings.Repeat("f(local.x),", 5000)),
+		}
+	}
+	var nested strings.Builder
+	for i := range 180 {
+		fmt.Fprintf(&nested, "[for a%d in [1] : ", i)
+	}
 	tests := []struct {
 		name  string
 		files map[string]string
 		quiet bool // the files are too small for a limit
 	}{
+		{"a long list beside a database", everyKind("[" + strings.Repeat("1,", 30000) + "]"), false},
+		{"the variable of the outermost loop, read many times", everyKind(nested.String() + "[" + strings.Repeat("a0,", 19000) + "]" + strings.Repeat("]", 180)), false},
 		{"loops in each other, read many times", map[string]string{
 			"l.tf": "locals {\n  x = " + strings.Repeat("[for a in x:", 190) + "[" + strings.Repeat("b,", 20000) + "]" + strings.Repeat("]", 190) + "\n}\n",
 			"d.tf": document(strings.Repeat("f(local.x),", 4000)),
