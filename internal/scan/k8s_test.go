@@ -475,6 +475,7 @@ func TestInlineFingerprintPicksTheCredential(t *testing.T) {
 		{"only known hosts", nil, map[string]string{"known_hosts": "github.com ssh-ed25519 A"}, ""},
 		{"only a ca pem", nil, map[string]string{"ca.pem": "cert"}, ""},
 		{"only a ca bundle", nil, map[string]string{"ca-bundle": "cert"}, ""},
+		{"only a replica pem", nil, map[string]string{"replica.pem": "k-1"}, "k-1"},
 		{"only a tls pem", nil, map[string]string{"tls.pem": "k-1"}, "k-1"},
 		{"only a ca key", nil, map[string]string{"ca.key": "k-1"}, "k-1"},
 	}

@@ -5,6 +5,7 @@ package scan
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -87,37 +88,90 @@ spec: {secretStoreRef: {name: aws}, data: [{secretKey: p, remoteRef: {key: prod/
 	}
 }
 
-func TestK8sScannerLimitsTheMountsOfAHostileManifest(t *testing.T) {
-	// Arrange: 1000 containers that each mount one volume with 1000 Secrets.
+// sharedVolume is a Pod whose containers all mount one volume with secrets Secrets.
+func sharedVolume(name string, containers, secrets int) string {
 	var b strings.Builder
-	b.WriteString("kind: Pod\nmetadata: {name: p}\nspec:\n  containers:\n")
-	for i := range 1000 {
+	fmt.Fprintf(&b, "---\nkind: Pod\nmetadata: {name: %s}\nspec:\n  containers:\n", name)
+	for i := range containers {
 		fmt.Fprintf(&b, "  - {name: c%d, volumeMounts: [{name: v}]}\n", i)
 	}
 	b.WriteString("  volumes:\n  - name: v\n    projected:\n      sources:\n")
-	for i := range 1000 {
-		fmt.Fprintf(&b, "      - {secret: {name: s%d}}\n", i)
+	for i := range secrets {
+		fmt.Fprintf(&b, "      - {secret: {name: %s-%d}}\n", name, i)
+	}
+	return b.String()
+}
+
+func TestK8sScannerLimitsTheMountsOfAHostileManifest(t *testing.T) {
+	manyPods := ""
+	for i := range 6 {
+		manyPods += sharedVolume(fmt.Sprintf("p%d", i), 101, 100)
+	}
+	tests := []struct {
+		name, manifest string
+		want           int // mounts edges, with 2 of the file after it
+	}{
+		{"one pod", sharedVolume("p", 1000, 1000), 1000 + 2},
+		{"many pods", manyPods, 5*101*100 + 100 + 2 - 100*100},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			dir := t.TempDir()
+			writeK8sFile(t, dir, "a.yaml", tt.manifest)
+			writeK8sFile(t, dir, "b.yaml", sharedVolume("good", 2, 1))
+			var warnings []string
+			s := newK8sScanner(ScanOptions{Warn: func(file, reason string) { warnings = append(warnings, file+": "+reason) }})
+			for range 2 { // the limit is per scan
+				warnings = nil
+
+				// Act
+				nodes, edges, err := s.Scan(context.Background(), dir)
+				if err != nil {
+					t.Fatalf("Scan: %v", err)
+				}
+
+				// Assert: every Secret keeps a consumer, and the Action looks for "the
+				// rest are ignored" to call a report incomplete.
+				if len(edges) != tt.want {
+					t.Errorf("edges = %d, want %d", len(edges), tt.want)
+				}
+				if !slices.ContainsFunc(nodes, func(n graph.Node) bool { return n.Name == "good-0" }) {
+					t.Error("the file after the hostile one was not scanned")
+				}
+				if len(warnings) == 0 || !strings.Contains(warnings[0], "the rest are ignored") {
+					t.Errorf("warnings = %q, want one that says the rest are ignored", warnings)
+				}
+			}
+		})
+	}
+}
+
+func TestK8sScannerSkipsNamesKubernetesRefuses(t *testing.T) {
+	long, longest := strings.Repeat("x", 254), strings.Repeat("y", 253)
+	pod := func(name, ns, secret string) string {
+		return "---\nkind: Pod\nmetadata: {name: " + name + ", namespace: " + ns + "}\n" +
+			"spec: {containers: [{name: c, envFrom: [{secretRef: {name: " + secret + "}}, {secretRef: {name: ok}}]}]}\n"
 	}
 	dir := t.TempDir()
-	writeK8sFile(t, dir, "a.yaml", b.String())
-	writeK8sFile(t, dir, "b.yaml", "kind: Pod\nmetadata: {name: q}\nspec: {containers: [{name: c, envFrom: [{secretRef: {name: kept}}]}]}\n")
-	var warnings []string
-	s := newK8sScanner(ScanOptions{Warn: func(file, reason string) { warnings = append(warnings, file+": "+reason) }})
+	writeK8sFile(t, dir, "m.yaml", pod("a", "n", long)+pod(long, "n", "s1")+pod("b", long, "s2")+pod("c", "n", longest))
+	warnings := 0
+	s := newK8sScanner(ScanOptions{Warn: func(string, string) { warnings++ }})
 
-	// Act
-	nodes, edges, err := s.Scan(context.Background(), dir)
+	nodes, _, err := s.Scan(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
 
-	// Assert: the Action looks for "the rest are ignored" to call a report incomplete.
-	if len(edges) != maxK8sMounts+1 {
-		t.Errorf("edges = %d, want %d mounts and the other file's 1", len(edges), maxK8sMounts)
+	names := map[string]bool{}
+	for _, n := range nodes {
+		names[n.Name] = true
 	}
-	if !slices.ContainsFunc(nodes, func(n graph.Node) bool { return n.Name == "kept" }) {
-		t.Error("the file after the hostile one was not scanned")
+	want := map[string]bool{"n/Pod/a [c]": true, "n/Pod/c [c]": true, "ok": true, longest: true, "n": true}
+	if !maps.Equal(names, want) {
+		t.Errorf("nodes = %v, want %v", names, want)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "the rest are ignored") {
-		t.Errorf("warnings = %q, want one that says the rest are ignored", warnings)
+	if warnings != 3 {
+		t.Errorf("warnings = %d, want 3", warnings)
 	}
 }
