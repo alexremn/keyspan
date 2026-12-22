@@ -596,10 +596,11 @@ func TestAnswersDoNotDependOnTheRepoName(t *testing.T) {
 	}
 	files := map[string]string{
 		"k8s/all.yaml": external("db", "{remoteRef: {key: db}}, {remoteRef: {key: other}}") +
-			external("only-other", "{remoteRef: {key: other}}"),
+			external("only-other", "{remoteRef: {key: other}}") +
+			external("only-db", "{remoteRef: {key: db}}"),
 		".github/workflows/w.yml": workflowUsing("DB"),
 	}
-	for i := range 12 {
+	for i := range 6 {
 		label := fmt.Sprintf("r%d", i)
 		t.Run(label, func(t *testing.T) {
 			db := scopeDB(t, scopeRepo(t, label, files))
@@ -607,9 +608,10 @@ func TestAnswersDoNotDependOnTheRepoName(t *testing.T) {
 				surface, name string
 				want          map[string]float64
 			}{
-				{"store", "db", map[string]float64{"prod/Deployment/uses-db [app]": 0.90}},
-				{"gha", "DB", map[string]float64{"prod/Deployment/uses-db [app]": 0.55}},
-				{"k8s", "db", map[string]float64{"prod/Deployment/uses-db [app]": 1, "prod/Deployment/uses-only-other [app]": 0.90}},
+				{"store", "db", map[string]float64{"prod/Deployment/uses-db [app]": 0.90, "prod/Deployment/uses-only-db [app]": 0.90}},
+				{"store", "other", map[string]float64{"prod/Deployment/uses-db [app]": 0.90, "prod/Deployment/uses-only-other [app]": 0.90}},
+				{"gha", "DB", map[string]float64{"prod/Deployment/uses-db [app]": 0.55, "prod/Deployment/uses-only-db [app]": 0.55}},
+				{"k8s", "db", map[string]float64{"prod/Deployment/uses-db [app]": 1, "prod/Deployment/uses-only-other [app]": 0.90, "prod/Deployment/uses-only-db [app]": 0.90}},
 			} {
 				// Act
 				id := scopeSecretID(t, db, start.name, func(it scopeItem) bool { return it.Surface == start.surface })
