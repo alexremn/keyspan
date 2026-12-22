@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package scan
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alexremn/keyspan/internal/graph"
+)
+
+// tfScan scans files and returns the secrets by name, each with its module and
+// whether it is unnamed, the edges as "consumer type secret", and the warnings.
+func tfScan(t *testing.T, files map[string]string) (secrets, links, warnings []string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := newTerraformScanner(ScanOptions{Repo: "r", Warn: func(file, reason string) {
+		warnings = append(warnings, file+": "+reason)
+	}})
+	nodes, edges, err := s.Scan(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	names := map[string]string{}
+	for _, n := range nodes {
+		names[n.ID] = n.Name
+		if n.Type == graph.NodeSecret {
+			secrets = append(secrets, strings.TrimSpace(n.Attrs["module"]+" "+n.Name+strings.Repeat(" unnamed", len(n.Attrs["unnamed"])/len("true"))))
+		}
+	}
+	for _, e := range edges {
+		for _, l := range e.Provenance.Locations {
+			if files[l.File] == "" || l.Line == 0 {
+				t.Errorf("edge location = %v, want a line of a scanned file", l)
+			}
+		}
+		links = append(links, names[e.Src]+" "+string(e.Type)+" "+names[e.Dst])
+	}
+	slices.Sort(secrets)
+	slices.Sort(links)
+	return secrets, links, warnings
+}
+
+const tfDB = "resource \"aws_secretsmanager_secret\" \"db\" {\n  name = \"prod/db\"\n}\n"
+
+func TestTerraformSecrets(t *testing.T) {
+	secret := func(attrs string) string {
+		return "resource \"aws_secretsmanager_secret\" \"x\" {\n" + attrs + "\n}\n"
+	}
+	const address = "aws_secretsmanager_secret.x unnamed"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"literal name", map[string]string{"a.tf": secret(`name = "prod/db"`)}, []string{"prod/db"}},
+		{"counted", map[string]string{"a.tf": secret("count = 1\nname = \"prod/db\"")}, []string{"prod/db"}},
+		{"variable with a default", map[string]string{"a.tf": secret(`name = "${var.env}/db"`), "v.tf": "variable \"env\" {\n  default = \"prod\"\n}\n"}, []string{"prod/db"}},
+		{"only a variable", map[string]string{"a.tf": secret(`name = var.n`) + "variable \"n\" {\n  default = \"db\"\n}\n"}, []string{"db"}},
+		{"local of a local", map[string]string{"a.tf": secret(`name = "${local.p}-db"`) + "locals {\n  e = \"prod\"\n  p = \"app-${local.e}\"\n}\n"}, []string{"app-prod-db"}},
+		{"long chain of locals", map[string]string{"a.tf": secret(`name = local.l0`) + "locals {\n  l0 = local.l1\n" + strings.Repeat("  # x\n", 3) + "  l1 = local.l2\n  l2 = local.l3\n  l3 = local.l4\n  l4 = local.l5\n  l5 = \"db\"\n}\n"}, []string{"db"}},
+		{"template around a local", map[string]string{"a.tf": secret(`name = "${local.n}"`) + "locals {\n  n = (\"db\")\n}\n"}, []string{"db"}},
+		{"entry of a local", map[string]string{"a.tf": secret(`name = "${local.names.db}-${local.list[1]}"`) + "locals {\n  names = { api = \"a\", \"db\" = \"prod\" }\n  list = [\"x\", \"y\"]\n}\n"}, []string{"prod-y"}},
+		{"missing entry of a local", map[string]string{"a.tf": secret(`name = local.list[2]`) + "locals {\n  list = [\"x\", \"y\"]\n}\n"}, []string{address}},
+		{"longest name", map[string]string{"a.tf": secret(`name = "${local.a}${local.a}"`) + "locals {\n  a = \"" + strings.Repeat("n", 256) + "\"\n}\n"}, []string{strings.Repeat("n", 512)}},
+		{"parts over the longest name", map[string]string{"a.tf": secret(`name = "${local.a}${local.a}n"`) + "locals {\n  a = \"" + strings.Repeat("n", 256) + "\"\n}\n"}, []string{address}},
+		{"values and state", map[string]string{"a.tfvars": secret(""), "a.tfstate": secret("")}, nil},
+		{"locals in a circle", map[string]string{"a.tf": secret(`name = local.a`) + "locals {\n  a = local.b\n  b = local.a\n}\n"}, []string{address}},
+		{"variable without a default", map[string]string{"a.tf": secret(`name = "${var.env}/db"`) + "variable \"env\" {}\n"}, []string{address}},
+		{"variable with an empty default", map[string]string{"a.tf": secret(`name = "${var.env}/db"`) + "variable \"env\" {\n  default = \"\"\n}\n"}, []string{address}},
+		{"variable of another folder", map[string]string{"a.tf": secret(`name = var.n`), "m/v.tf": "variable \"n\" {\n  default = \"db\"\n}\n"}, []string{address}},
+		{"name prefix", map[string]string{"a.tf": secret(`name_prefix = "db"`)}, []string{address}},
+		{"function call", map[string]string{"a.tf": secret(`name = lower("DB")`)}, []string{address}},
+		{"for each", map[string]string{"a.tf": secret("for_each = toset([\"a\"])\nname = each.key")}, []string{address}},
+		{"name AWS refuses", map[string]string{"a.tf": secret(`name = "` + strings.Repeat("n", 513) + `"`)}, []string{address}},
+		{"two folders", map[string]string{"a/a.tf": secret(""), "b/a.tf": secret("")}, []string{"a " + address, "b " + address}},
+		{"hidden folder of the same name", map[string]string{"prod/a.tf": secret(""), ".prod/a.tf": secret("")}, []string{".prod " + address, "prod " + address}},
+		{"other resources", map[string]string{"a.tf": "resource \"aws_secretsmanager_secret_version\" \"x\" {\n  secret_string = \"s\"\n}\n"}, nil},
+		{"vendored module", map[string]string{".terraform/modules/m/a.tf": secret(""), "x/.terraform/a.tf": secret("")}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secrets, _, warnings := tfScan(t, tt.files)
+			if !slices.Equal(secrets, tt.want) {
+				t.Errorf("secrets = %q, want %q", secrets, tt.want)
+			}
+			if len(warnings) > 0 {
+				t.Errorf("warnings = %q", warnings)
+			}
+		})
+	}
+}
+
+func TestTerraformSkipsFilesItCannotParse(t *testing.T) {
+	const (
+		reason = "over 64 KB; not scanned"
+		deep   = "nested too deeply; not scanned"
+	)
+	tests := []struct {
+		name, content, want string
+	}{
+		{"not Terraform", "resource {{{", "not valid Terraform"},
+		{"many nots", "x = " + strings.Repeat("!", 1<<20), reason},
+		{"many brackets", "x = " + strings.Repeat("[", 1<<20), reason},
+		{"many templates", "x = " + strings.Repeat(`"${`, 1<<18), reason},
+		{"most brackets", "x = " + strings.Repeat("[", maxTerraformSize-4), deep},
+		{"most braces", "a=" + strings.Repeat("{", maxTerraformSize-2), deep},
+		{"brackets and braces", "a=" + strings.Repeat("[{", maxTerraformSize/2-1), deep},
+		{"most nots", "x = " + strings.Repeat("!", maxTerraformSize-5) + "1", deep},
+		{"most minuses", "x = " + strings.Repeat("-", maxTerraformSize-5) + "1", deep},
+		{"most templates", "x = " + strings.Repeat("\"${", maxTerraformSize/3-2), deep},
+		{"most conditions", "x = " + strings.Repeat("a?b:", maxTerraformSize/4-2) + "c", deep},
+		{"most splats", "x = a" + strings.Repeat("[*]", maxTerraformSize/3-2), deep},
+		{"most template conditions", "x = \"" + strings.Repeat("%{if a}", maxTerraformSize/7-2) + "\"", deep},
+		{"brackets that do not match", "a=[" + strings.Repeat("][{[)}", 10000), "not valid Terraform"},
+		{"a bracket too many", "a = []]", "not valid Terraform"},
+		{"every kind of bracket", "x = [{ a = (\"b${c}%{ if d }e%{ endif }\") }, <<E\n${f}\nE\n]", ""},
+		{"many negative numbers", "x = [" + strings.Repeat("-1,", 2*maxTerraformOperators) + "]", ""},
+		{"many operators", "x = [" + strings.Repeat("!a,", maxTerraformOperators) + "]", ""},
+		{"too many operators", "x = [" + strings.Repeat("!a,", maxTerraformOperators+1) + "]", deep},
+		{"nesting at the limit", "x = " + strings.Repeat("[", maxTerraformNesting) + strings.Repeat("]", maxTerraformNesting), ""},
+		{"nesting over the limit", "x = " + strings.Repeat("[", maxTerraformNesting+1) + strings.Repeat("]", maxTerraformNesting+1), deep},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secrets, _, warnings := tfScan(t, map[string]string{"bad.tf": tt.content, "good.tf": tfDB})
+			if !slices.Equal(secrets, []string{"prod/db"}) {
+				t.Errorf("secrets = %q, want the one of the other file", secrets)
+			}
+			want := []string{"bad.tf: " + tt.want}
+			if tt.want == "" {
+				want = nil
+			}
+			if !slices.Equal(warnings, want) {
+				t.Errorf("warnings = %q, want %q", warnings, want)
+			}
+		})
+	}
+}
+
+func TestTerraformReaders(t *testing.T) {
+	const (
+		doc    = "data \"aws_iam_policy_document\" \"d\" {\n  statement {\n    actions   = [\"secretsmanager:GetSecretValue\"]\n    resources = [aws_secretsmanager_secret.db.arn]\n  }\n}\n"
+		policy = "resource \"aws_iam_policy\" \"p\" {\n  policy = data.aws_iam_policy_document.d.json\n}\n"
+	)
+	// role is a role with an inline policy, whose body is body.
+	role := func(body string) string {
+		return "resource \"aws_iam_role_policy\" \"p\" {\n  role = aws_iam_role.app.id\n  policy = " + body + "\n}\n"
+	}
+	statement := func(s string) string {
+		return role("jsonencode({ Version = \"2012-10-17\", Statement = [" + s + "] })")
+	}
+	document := func(s string) string {
+		return role("data.aws_iam_policy_document.d.json") + "data \"aws_iam_policy_document\" \"d\" {\n" + s + "}\n"
+	}
+	task := func(definitions string) string {
+		return "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = " + definitions + "\n}\n"
+	}
+	const (
+		appReads  = "aws_iam_role.app references prod/db"
+		allowRead = `Effect = "Allow", Action = "secretsmanager:GetSecretValue"`
+		arn       = `aws_secretsmanager_secret.db.arn`
+	)
+	tests := []struct {
+		name, content string
+		want          []string
+	}{
+		{"document on a role", doc + role("data.aws_iam_policy_document.d.json"), []string{appReads}},
+		{"counted document and role", doc + "resource \"aws_iam_role_policy\" \"p\" {\n  role = aws_iam_role.app[0].name\n  policy = data.aws_iam_policy_document.d[0].json\n}\n", []string{appReads}},
+		{"document on a user", doc + "resource \"aws_iam_user_policy\" \"p\" {\n  user = aws_iam_user.bot.name\n  policy = data.aws_iam_policy_document.d.json\n}\n", []string{"aws_iam_user.bot references prod/db"}},
+		{"document on a group", doc + "resource \"aws_iam_group_policy\" \"p\" {\n  group = aws_iam_group.ops.name\n  policy = data.aws_iam_policy_document.d.json\n}\n", []string{"aws_iam_group.ops references prod/db"}},
+		{"document inside a role", doc + "resource \"aws_iam_role\" \"app\" {\n  inline_policy {\n    policy = data.aws_iam_policy_document.d.json\n  }\n}\n", []string{appReads}},
+		{"policy attached to a role", doc + policy + "resource \"aws_iam_role_policy_attachment\" \"a\" {\n  role = aws_iam_role.app.name\n  policy_arn = aws_iam_policy.p.arn\n}\n", []string{appReads}},
+		{"policy attached to many", doc + policy + "resource \"aws_iam_policy_attachment\" \"a\" {\n  name = \"a\"\n  roles = [aws_iam_role.app.name]\n  users = [aws_iam_user.bot.name]\n  policy_arn = aws_iam_policy.p.arn\n}\n", []string{appReads, "aws_iam_user.bot references prod/db"}},
+		{"policy not attached here", doc + policy, []string{"aws_iam_policy.p references prod/db"}},
+		{"policy on a role of a variable", doc + "resource \"aws_iam_role_policy\" \"p\" {\n  role = var.role\n  policy = data.aws_iam_policy_document.d.json\n}\n", []string{"aws_iam_role_policy.p references prod/db"}},
+		{"policy attached to a user", doc + policy + "resource \"aws_iam_user_policy_attachment\" \"a\" {\n  user = aws_iam_user.bot.name\n  policy_arn = aws_iam_policy.p.arn\n}\n", []string{"aws_iam_user.bot references prod/db"}},
+		{"policy attached to a group", doc + policy + "resource \"aws_iam_group_policy_attachment\" \"a\" {\n  group = aws_iam_group.ops.name\n  policy_arn = aws_iam_policy.p.arn\n}\n", []string{"aws_iam_group.ops references prod/db"}},
+		{"policy among those of a role", doc + policy + "resource \"aws_iam_role\" \"app\" {\n  managed_policy_arns = [\"arn:aws:iam::aws:policy/X\", aws_iam_policy.p.arn]\n}\n", []string{appReads}},
+		{"policy attached from a list", doc + policy + "resource \"aws_iam_role_policy_attachment\" \"a\" {\n  for_each = toset([aws_iam_policy.p.arn])\n  role = aws_iam_role.app.name\n  policy_arn = each.value\n}\n", []string{appReads}},
+		{"policy that only limits a role", doc + policy + "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = aws_iam_policy.p.arn\n}\n", nil},
+		{"policy that limits one role and is attached to another", doc + policy + "resource \"aws_iam_role\" \"x\" {\n  permissions_boundary = aws_iam_policy.p.arn\n}\nresource \"aws_iam_role_policy_attachment\" \"a\" {\n  role = aws_iam_role.app.name\n  policy_arn = aws_iam_policy.p.arn\n}\n", []string{appReads}},
+		{"policy that limits the roles of a module", doc + policy + "module \"m\" {\n  permissions_boundary_arn = aws_iam_policy.p.arn\n}\n", nil},
+		{"policy that limits a user", doc + policy + "resource \"aws_iam_user\" \"bot\" {\n  permissions_boundary = aws_iam_policy.p.arn\n}\n", nil},
+		{"policies for each role", doc + "resource \"aws_iam_role_policy\" \"p\" {\n  for_each = {\n    a = { role = aws_iam_role.app.id, policy = data.aws_iam_policy_document.d.json }\n    b = { role = aws_iam_role.other.id, policy = \"{}\" }\n  }\n  role = each.value.role\n  policy = each.value.policy\n}\n", []string{appReads}},
+		{"policy for each of a list that is empty by default", doc + "resource \"aws_iam_role_policy\" \"p\" {\n  for_each = toset(var.roles)\n  role = each.value\n  policy = data.aws_iam_policy_document.d.json\n}\nvariable \"roles\" {\n  default = []\n}\n", []string{"aws_iam_role_policy.p references prod/db"}},
+		{"secret for each policy", "resource \"aws_iam_role_policy\" \"p\" {\n  for_each = { a = " + arn + " }\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ " + allowRead + ", Resource = each.value }] })\n}\n", []string{appReads}},
+		{"key of what a policy is repeated for", "resource \"aws_iam_role_policy\" \"p\" {\n  for_each = { a = " + arn + " }\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ " + allowRead + ", Resource = each.key }] })\n}\n", nil},
+		{"document that replaces parts of another", doc + role("data.aws_iam_policy_document.all.json") + "data \"aws_iam_policy_document\" \"all\" {\n  override_policy_documents = [data.aws_iam_policy_document.d.json]\n}\n", []string{appReads}},
+		{"document with principals left out", document("  statement {\n    not_principals {\n      type = \"AWS\"\n      identifiers = [\"*\"]\n    }\n    actions = [\"secretsmanager:*\"]\n    resources = [" + arn + "]\n  }\n"), nil},
+		{"document with a statement for each secret", document("  dynamic \"statement\" {\n    for_each = [aws_secretsmanager_secret.db]\n    content {\n      actions = [\"secretsmanager:*\"]\n      resources = [statement.value.arn]\n    }\n  }\n"), []string{appReads}},
+		{"document with a named iterator", document("  dynamic \"statement\" {\n    for_each = { a = { arn = " + arn + ", action = \"s3:*\" }, b = { arn = \"x\", action = \"*\" } }\n    iterator = it\n    content {\n      actions = [it.value.action]\n      resources = [it.value.arn]\n    }\n  }\n"), nil},
+		{"policy that limits each role", doc + policy + "resource \"aws_iam_role\" \"app\" {\n  for_each = { a = aws_iam_policy.p.arn }\n  permissions_boundary = each.value\n}\n", nil},
+		{"policy handed to a module", doc + policy + "module \"m\" {\n  policies = [aws_iam_policy.p.arn]\n}\n", []string{"aws_iam_policy.p references prod/db"}},
+		{"document for each secret", role("data.aws_iam_policy_document.d[\"a\"].json") + "data \"aws_iam_policy_document\" \"d\" {\n  for_each = { a = " + arn + " }\n  statement {\n    actions = [\"*\"]\n    resources = [each.value]\n  }\n}\n", []string{appReads}},
+		{"document with a named iterator that reads", document("  dynamic \"statement\" {\n    for_each = [" + arn + "]\n    iterator = it\n    content {\n      actions = [\"*\"]\n      resources = [it.value]\n    }\n  }\n"), []string{appReads}},
+		{"document that nothing uses", doc, nil},
+		{"document of an endpoint", doc + "resource \"aws_vpc_endpoint\" \"e\" {\n  policy = data.aws_iam_policy_document.d.json\n}\n", nil},
+		{"document of an output", doc + "output \"o\" {\n  value = data.aws_iam_policy_document.d.json\n}\n", []string{"data.aws_iam_policy_document.d references prod/db"}},
+		{"document with principals", "module \"m\" {\n  policy = data.aws_iam_policy_document.d.json\n}\n" + document("  statement {\n    principals {\n      type = \"AWS\"\n      identifiers = [\"*\"]\n    }\n    actions = [\"secretsmanager:*\"]\n    resources = ["+arn+"]\n  }\n"), nil},
+		{"policy of the secret itself", "module \"m\" {\n  policy = local.p\n}\nlocals {\n  p = jsonencode({ Statement = [{ Principal = \"*\", " + allowRead + ", Resource = " + arn + " }] })\n}\n" + role("local.p"), nil},
+		{"document built from another", doc + role("data.aws_iam_policy_document.all.json") + "data \"aws_iam_policy_document\" \"all\" {\n  source_policy_documents = [data.aws_iam_policy_document.d.json]\n}\n", []string{appReads}},
+		{"documents built from each other", role("data.aws_iam_policy_document.a.json") + "data \"aws_iam_policy_document\" \"a\" {\n  source_policy_documents = [data.aws_iam_policy_document.a.json, data.aws_iam_policy_document.b.json]\n}\ndata \"aws_iam_policy_document\" \"b\" {\n  source_policy_documents = [data.aws_iam_policy_document.a.json]\n  statement {\n    actions = [\"*\"]\n    resources = [" + arn + "]\n  }\n}\n", []string{appReads}},
+		{"document with a dynamic statement", document("  dynamic \"statement\" {\n    for_each = [1]\n    content {\n      actions = [\"secretsmanager:*\"]\n      resources = [" + arn + "]\n    }\n  }\n"), []string{appReads}},
+		{"document named by a local", doc + role("local.p") + "locals {\n  p = data.aws_iam_policy_document.d.json\n}\n", []string{appReads}},
+		{"document handed to a module", doc + "module \"m\" {\n  source = \"./m\"\n  policy = data.aws_iam_policy_document.d.json\n}\n", []string{"data.aws_iam_policy_document.d references prod/db"}},
+		{"either of two documents", doc + role("var.x ? null : data.aws_iam_policy_document.d.json"), []string{appReads}},
+
+		{"jsonencode", statement("{ " + allowRead + ", Resource = " + arn + " }"), []string{appReads}},
+		{"jsonencode with quoted keys", statement(`{ "Effect" : "Allow", "Action" : ["secretsmanager:GetSecretValue"], "Resource" : ["${` + arn + `}*"] }`), []string{appReads}},
+		{"jsonencode with one statement", role("jsonencode({ Statement = { " + allowRead + ", Resource = [" + arn + "] } })"), []string{appReads}},
+		{"jsonencode in either branch", role("var.x ? null : jsonencode({ Statement = [{ " + allowRead + ", Resource = " + arn + " }] })"), []string{appReads}},
+		{"heredoc", role("<<EOF\n{\"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": \"${" + arn + "}\"}]}\nEOF"), []string{appReads}},
+		{"heredoc with a list", role("<<EOF\n{\"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"${local.a}:GetSecretValue\", \"Resource\": ${jsonencode(["+arn+"])}}]}\nEOF") + "locals {\n  a = \"secretsmanager\"\n}\n", []string{appReads}},
+		{"heredoc with text that looks like a number", role("<<EOF\n{\"Statement\": [{\"Sid\": \"$${1} $${99}\", \"Effect\": \"Allow\", \"Action\": \"secretsmanager:GetSecretValue\", \"Resource\": \"${" + arn + "}\"}]}\nEOF"), []string{appReads}},
+		{"heredoc with the mark of a value", role("<<EOF\n{\"Statement\": [{\"Sid\": \"\\uE0009\\uE000\", \"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"${" + arn + "}\"}]}\nEOF"), nil},
+		{"heredoc with the mark of a value in pieces", role("<<EOF\n{\"Statement\": [{\"Sid\": \"\\ue0${\"009\"}\\uE0${\"00\"}\", \"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"${" + arn + "}\"}]}\nEOF"), nil},
+		{"heredoc with a quote in a value", role("<<EOF\n{\"Statement\": [{\"Sid\": \"a\\\"b\", \"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"${" + arn + "}\"}]}\nEOF"), []string{appReads}},
+		{"heredoc with the read denied", role("<<EOF\n{\"Statement\": [{\"Effect\": \"Deny\", \"Action\": \"secretsmanager:GetSecretValue\", \"Resource\": \"${" + arn + "}\"}, {\"Effect\": \"Allow\", \"Action\": \"secretsmanager:DescribeSecret\", \"Resource\": \"${" + arn + "}\"}]}\nEOF"), nil},
+		{"heredoc that is not JSON", role("<<EOF\n{\"Statement\": %{ if var.x }{\"Resource\": \"${" + arn + "}\"}%{ endif }\nEOF"), nil},
+		{"secret by its index", statement("{ " + allowRead + ", Resource = aws_secretsmanager_secret.db[0].arn }"), []string{appReads}},
+		{"secret by its key", statement("{ " + allowRead + `, Resource = aws_secretsmanager_secret.db["k"].id }`), []string{appReads}},
+		{"all secrets of a resource", statement("{ " + allowRead + ", Resource = aws_secretsmanager_secret.db[*].arn }"), []string{appReads}},
+		{"secret by its version", statement("{ "+allowRead+", Resource = aws_secretsmanager_secret_version.v.arn }") + "resource \"aws_secretsmanager_secret_version\" \"v\" {\n  secret_id = aws_secretsmanager_secret.db.id\n}\n", []string{appReads}},
+
+		{"secret by a local", statement("{ "+allowRead+", Resource = local.arns.db }") + "locals {\n  arns = { db = " + arn + ", api = \"x\" }\n}\n", []string{appReads}},
+		{"another entry of a local", statement("{ "+allowRead+", Resource = local.arns.api }") + "locals {\n  arns = { db = " + arn + ", api = \"x\" }\n}\n", nil},
+		{"any entry of a local", statement("{ "+allowRead+", Resource = local.arns[each.key] }") + "locals {\n  arns = { db = " + arn + ", api = \"x\" }\n}\n", []string{appReads}},
+		{"attribute of a local", statement("{ "+allowRead+", Resource = local.s.arn }") + "locals {\n  s = aws_secretsmanager_secret.db\n}\n", []string{appReads}},
+		{"name of the secret in an ARN", statement("{ " + allowRead + ", Resource = \"arn:aws:secretsmanager:*:*:secret:${aws_secretsmanager_secret.db.name}-*\" }"), []string{appReads}},
+		{"key of the secret", statement("{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.kms_key_id }"), nil},
+		{"statements in a local", role("jsonencode({ Statement = concat(local.s, []) })") + "locals {\n  s = [{ " + allowRead + ", Resource = " + arn + " }]\n}\n", []string{appReads}},
+		{"statement for each secret", role("jsonencode({ Statement = [for s in [aws_secretsmanager_secret.db] : { " + allowRead + ", Resource = s.arn }] })"), []string{appReads}},
+		{"ARN for each secret of a resource", statement("{ " + allowRead + ", Resource = [for s in aws_secretsmanager_secret.db : \"${s.arn}*\"] }"), []string{appReads}},
+		{"key for each secret of a resource", statement("{ Effect = \"Allow\", Action = \"*\", Resource = [for s in aws_secretsmanager_secret.db : s.kms_key_id] }"), nil},
+		{"object for each item", role("jsonencode({ Statement = { for s in [1] : s => { " + allowRead + ", Resource = " + arn + " } } })"), nil},
+		{"loops with one variable name", statement("{ " + allowRead + ", Resource = [for s in [" + arn + "] : [[for s in [\"x\"] : s], s]] }"), []string{appReads}},
+		{"last of the collections in a loop", statement("{ " + allowRead + ", Resource = [for s in concat([\"x\"], var.x ? [\"y\"] : [" + arn + "]) : s] }"), []string{appReads}},
+		{"entry of a local with a key that is not known", statement("{ "+allowRead+", Resource = local.arns.db }") + "locals {\n  arns = { (var.k) = " + arn + " }\n}\n", []string{appReads}},
+		{"entry of a made local", statement("{ "+allowRead+", Resource = local.arns.db }") + "locals {\n  arns = { for k in [\"db\"] : k => " + arn + " }\n}\n", []string{appReads}},
+		{"entry of a merged local", statement("{ "+allowRead+", Resource = local.cfg.a }") + "locals {\n  cfg = merge({ a = " + arn + " }, {})\n}\n", []string{appReads}},
+		{"entry of a local on a condition", statement("{ "+allowRead+", Resource = local.cfg.a }") + "locals {\n  cfg = var.x ? { a = " + arn + " } : { a = \"z\" }\n}\n", []string{appReads}},
+		{"flattened statements", role("jsonencode({ Statement = flatten([[{ " + allowRead + ", Resource = " + arn + " }]]) })"), []string{appReads}},
+		{"allowed on a condition", statement("{ Effect = var.x ? \"Allow\" : \"Deny\", Action = \"*\", Resource = " + arn + " }"), []string{appReads}},
+		{"action with an unknown part", statement("{ Effect = \"Allow\", Action = \"${var.x}*\", Resource = " + arn + " }"), nil},
+		{"heredoc with an action with an unknown part", role("<<EOF\n{\"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"*${var.x}\", \"Resource\": \"${" + arn + "}\"}]}\nEOF"), nil},
+		{"version for each of two secrets", statement("{ "+allowRead+", Resource = aws_secretsmanager_secret_version.v[\"a\"].arn }") + "resource \"aws_secretsmanager_secret_version\" \"v\" {\n  for_each = { a = " + arn + ", b = \"x\" }\n  secret_id = each.value\n}\n", []string{appReads}},
+		{"version for each secret", statement("{ "+allowRead+", Resource = aws_secretsmanager_secret_version.v[\"a\"].arn }") + "resource \"aws_secretsmanager_secret_version\" \"v\" {\n  for_each = aws_secretsmanager_secret.db\n  secret_id = each.value.id\n}\n", []string{appReads}},
+		{"statement on a condition", statement("var.x ? { " + allowRead + ", Resource = " + arn + " } : null"), []string{appReads}},
+		{"statement for each item", role("jsonencode({ Statement = [for a in [1] : { " + allowRead + ", Resource = " + arn + " }] })"), []string{appReads}},
+		{"policy on a condition in parentheses", role("(var.x ? null : jsonencode({ Statement = [{ " + allowRead + ", Resource = " + arn + " }] }))"), []string{appReads}},
+		{"no other actions", statement("{ " + allowRead + ", NotAction = null, Resource = " + arn + " }"), []string{appReads}},
+		{"locals in a circle", statement("{ "+allowRead+", Resource = local.a }") + "locals {\n  a = [local.b, local.a.x]\n  b = [local.a]\n}\n", nil},
+		{"another function", role("upper({ Statement = [{ " + allowRead + ", Resource = " + arn + " }] })"), nil},
+
+		{"any action", statement(`{ Effect = "Allow", Action = "*", Resource = ` + arn + ` }`), []string{appReads}},
+		{"any action of the service", statement(`{ Effect = "Allow", Action = "secretsmanager:*", Resource = ` + arn + ` }`), []string{appReads}},
+		{"some actions of the service", statement(`{ Effect = "Allow", Action = ["SecretsManager:Get*"], Resource = ` + arn + ` }`), []string{appReads}},
+		{"another action", statement(`{ Effect = "Allow", Action = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValu"], Resource = ` + arn + ` }`), nil},
+		{"denied beside another action", statement(`{ Effect = "Deny", Action = "secretsmanager:GetSecretValue", Resource = ` + arn + ` }, { Effect = "Allow", Action = "secretsmanager:TagResource", Resource = ` + arn + ` }`), nil},
+		{"all other actions", statement(`{ Effect = "Allow", NotAction = "iam:*", Resource = ` + arn + ` }`), nil},
+		{"all other resources", statement("{ " + allowRead + ", NotResource = " + arn + " }"), nil},
+		{"any resource", statement("{ " + allowRead + ` , Resource = "*" }`), nil},
+		{"a secret that is not here", statement("{ " + allowRead + ", Resource = aws_secretsmanager_secret.other.arn }"), nil},
+		{"secret in a condition only", statement("{ " + allowRead + ", Resource = \"*\", Condition = { StringEquals = { a = " + arn + " } } }"), nil},
+		{"document that denies", document("  statement {\n    effect = \"Deny\"\n    actions = [\"secretsmanager:*\"]\n    resources = [" + arn + "]\n  }\n"), nil},
+		{"document with an unknown effect", document("  statement {\n    effect = var.e\n    actions = [\"secretsmanager:*\"]\n    resources = [" + arn + "]\n  }\n"), nil},
+		{"document with other actions", document("  statement {\n    not_actions = [\"iam:*\"]\n    resources = [" + arn + "]\n  }\n"), nil},
+		{"document with other resources", document("  statement {\n    actions = [\"secretsmanager:*\"]\n    not_resources = [" + arn + "]\n  }\n"), nil},
+
+		{"task", task(`jsonencode([{ name = "app", secrets = [{ name = "DB", valueFrom = ` + arn + ` }] }, { name = "log" }])`), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task with one field of a secret", task(`jsonencode([{ "name" : "app", "secrets" : [{ "name" : "DB", "valueFrom" : "${` + arn + `}:password::" }] }])`), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task as a heredoc", task("<<EOF\n[{\"name\": \"app\", \"cpu\": 1, \"secrets\": [{\"name\": \"DB\", \"valueFrom\": \"${" + arn + "}\"}]}]\nEOF"), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task with an unknown container name", task(`jsonencode([{ name = var.n, secrets = [{ name = "DB", valueFrom = ` + arn + ` }] }])`), []string{"aws_ecs_task_definition.t [0] injects prod/db"}},
+		{"task as a heredoc with a number", task("<<EOF\n[{\"name\": \"app\", \"cpu\": ${var.cpu}, \"secrets\": [{\"name\": \"DB\", \"valueFrom\": \"${" + arn + "}\"}]}]\nEOF"), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task from a local", task("jsonencode(local.c)") + "locals {\n  c = [{ name = \"app\", secrets = [{ name = \"DB\", valueFrom = " + arn + " }] }]\n}\n", []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task with a container name that is too long", task(`jsonencode([{ name = "` + strings.Repeat("n", 256) + `", secrets = [{ name = "DB", valueFrom = ` + arn + ` }] }])`), []string{"aws_ecs_task_definition.t [0] injects prod/db"}},
+		{"task with secrets for each item", task("jsonencode([{ name = \"app\", secrets = [for k, s in { db = aws_secretsmanager_secret.db } : { name = k, valueFrom = s.arn }] }])"), []string{"aws_ecs_task_definition.t [app] injects prod/db"}},
+		{"task from a file", task(`file("t.json")`), nil},
+		{"task from a template", task(`templatefile("t.json", { arn = ` + arn + ` })`), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, links, warnings := tfScan(t, map[string]string{"secret.tf": tfDB, "use.tf": tt.content})
+			if !slices.Equal(links, tt.want) {
+				t.Errorf("links = %q, want %q", links, tt.want)
+			}
+			if len(warnings) > 0 {
+				t.Errorf("warnings = %q", warnings)
+			}
+		})
+	}
+}
+
+func TestTerraformReferencesStayInTheirFolder(t *testing.T) {
+	use := "resource \"aws_iam_role_policy\" \"p\" {\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }] })\n}\n"
+	_, links, _ := tfScan(t, map[string]string{"a/s.tf": tfDB, "a/u.tf": use, "b/u.tf": use})
+	if want := []string{"a/aws_iam_role.app references prod/db"}; !slices.Equal(links, want) {
+		t.Errorf("links = %q, want %q", links, want)
+	}
+}
+
+func TestTerraformLimitsTheLinksOfHostileFiles(t *testing.T) {
+	// Arrange: every policy reads every secret through one document.
+	var secrets, refs, policies strings.Builder
+	files := map[string]string{}
+	const n = 300
+	for i := range n {
+		name := strings.Repeat("s", 1+i)
+		secrets.WriteString("resource \"aws_secretsmanager_secret\" \"" + name + "\" {}\n")
+		refs.WriteString("aws_secretsmanager_secret." + name + ".arn,")
+		policies.WriteString("resource \"aws_iam_policy\" \"" + name + "\" {\n  policy = data.aws_iam_policy_document.d.json\n}\n")
+	}
+	half := func(s string) []string { // files stay below the size limit
+		i := strings.Index(s[len(s)/3:], "resource") + len(s)/3
+		j := strings.Index(s[2*len(s)/3:], "resource") + 2*len(s)/3
+		return []string{s[:i], s[i:j], s[j:]}
+	}
+	for i, part := range append(half(secrets.String()), half(policies.String())...) {
+		files["f"+strings.Repeat("x", i)+".tf"] = part
+	}
+	files["d.tf"] = "data \"aws_iam_policy_document\" \"d\" {\n  statement {\n    actions = [\"*\"]\n    resources = [" + refs.String() + "]\n  }\n}\n"
+
+	// Act
+	_, links, warnings := tfScan(t, files)
+
+	// Assert: names over 255 characters are left out, as no real one is that long.
+	if len(links) != maxTerraformLinks {
+		t.Errorf("links = %d, want %d", len(links), maxTerraformLinks)
+	}
+	if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, "the rest are ignored") }) {
+		t.Errorf("warnings = %q, want one that says the rest are ignored", warnings)
+	}
+}
+
+func TestTerraformLimitsTheSizeOfAFolder(t *testing.T) {
+	// Arrange: one folder over the limit, and one that comes after it.
+	files := map[string]string{"small/main.tf": tfDB}
+	padding := "#" + strings.Repeat("x", maxTerraformSize-1000) + "\n"
+	for i := range maxModuleSize/maxTerraformSize + 2 {
+		files["big/"+strings.Repeat("f", i+1)+".tf"] = padding + "resource \"aws_secretsmanager_secret\" \"s\" {\n  name = \"big/" + strings.Repeat("f", i+1) + "\"\n}\n"
+	}
+
+	// Act
+	secrets, _, warnings := tfScan(t, files)
+
+	// Assert
+	if !slices.Contains(secrets, "big big/f") || !slices.Contains(secrets, "small prod/db") {
+		t.Errorf("secrets = %q, want the first of the big folder and the one of the small", secrets)
+	}
+	if want := []string{"big: over 1 MB of Terraform in one folder; the rest are ignored"}; !slices.Equal(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
+	}
+}
+
+func TestTerraformNamesShowTheWholeAddress(t *testing.T) {
+	policy := func(name string) string {
+		return "resource \"aws_iam_role_policy\" \"" + name + "\" {\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }] })\n}\n"
+	}
+	_, links, _ := tfScan(t, map[string]string{"a/main.tf": tfDB + policy("p/../../b/aws_iam_role.admin")})
+	if want := []string{"a/aws_iam_role_policy.p/../../b/aws_iam_role.admin references prod/db"}; !slices.Equal(links, want) {
+		t.Errorf("links = %q, want %q", links, want)
+	}
+}
+
+func TestTerraformLimitsTheWorkOfHostileFiles(t *testing.T) {
+	// Arrange: each local names the one before many times, as a value and in a list.
+	var locals strings.Builder
+	locals.WriteString("locals {\n  l0 = aws_secretsmanager_secret.db.arn\n")
+	for i := range 30 {
+		prev := fmt.Sprintf("local.l%d", i)
+		fmt.Fprintf(&locals, "  l%d = [%s]\n", i+1, strings.Repeat(prev+", ", 8)+prev)
+	}
+	locals.WriteString("}\n")
+	policy := "resource \"aws_iam_policy\" \"p\" {\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = local.l30 }] })\n}\n"
+
+	reader := strings.Replace(policy, "local.l30", "aws_secretsmanager_secret.db.arn", 1)
+
+	// Act
+	secrets, links, warnings := tfScan(t, map[string]string{"a/main.tf": tfDB + locals.String() + policy, "b/main.tf": tfDB + reader})
+
+	// Assert: names written out are known all the same.
+	if !slices.Equal(secrets, []string{"a prod/db", "b prod/db"}) {
+		t.Errorf("secrets = %q, want both", secrets)
+	}
+	if want := []string{"b/aws_iam_policy.p references prod/db"}; !slices.Equal(links, want) {
+		t.Errorf("links = %q, want %q: the other folder is not cut", links, want)
+	}
+	if want := []string{"a: too many references between locals and policies in this folder; the rest are ignored"}; !slices.Equal(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
+	}
+}
+
+func TestTerraformStaysWithinItsLimits(t *testing.T) {
+	const output = "output \"o\" {\n  value = data.aws_iam_policy_document.d.json\n}\n"
+	document := func(resources string) string {
+		return "data \"aws_iam_policy_document\" \"d\" {\n  statement {\n    actions = [\"*\"]\n    resources = [" + resources + "]\n  }\n}\n" + output
+	}
+	var versions, names strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&versions, "resource \"aws_secretsmanager_secret_version\" \"v%d\" {\n  secret_id = [%s]\n}\n", i, strings.Repeat("aws_secretsmanager_secret.db,", 3))
+		fmt.Fprintf(&names, "aws_secretsmanager_secret_version.v%d,", i)
+	}
+	chain := map[string]string{"o.tf": "locals {\n  o = {" + strings.Repeat("a=1,", 16000) + "}\n}\noutput \"o\" {\n  value = data.aws_iam_policy_document.d0\n}\n"}
+	for i := range 6000 {
+		chain[fmt.Sprintf("d%d.tf", i/400)] += fmt.Sprintf("data \"aws_iam_policy_document\" \"d%d\" {\n  for_each = local.o\n  source_policy_documents = [data.aws_iam_policy_document.d%d.json]\n}\n", i, i+1)
+	}
+	tests := []struct {
+		name  string
+		files map[string]string
+		quiet bool // the files are too small for a limit
+	}{
+		{"loops in each other, read many times", map[string]string{
+			"l.tf": "locals {\n  x = " + strings.Repeat("[for a in x:", 190) + "[" + strings.Repeat("b,", 20000) + "]" + strings.Repeat("]", 190) + "\n}\n",
+			"d.tf": document(strings.Repeat("f(local.x),", 4000)),
+		}, false},
+		{"one secret many times", map[string]string{
+			"v.tf": versions.String(),
+			"d.tf": "locals {\n  x = [" + names.String() + "]\n}\n" + document(strings.Repeat("f(local.x),", 4000)),
+		}, false},
+		{"a key that needs its own object", map[string]string{"l.tf": "locals {\n  o = { (local.o.x) = 1 }\n}\nresource \"aws_secretsmanager_secret\" \"x\" {\n  name = local.o.x\n}\n"}, true},
+		{"lists in lists in JSON", map[string]string{
+			"j.tf": "locals {\n  j = <<E\n" + strings.Repeat("[", 9000) + strings.Repeat("1,", 20000) + "1" + strings.Repeat("]", 9000) + "\nE\n}\n",
+			"t.tf": "resource \"aws_ecs_task_definition\" \"t\" {\n  for_each = [" + strings.Repeat("1,", 2000) + "]\n  container_definitions = local.j\n}\n",
+		}, false},
+		{"a long path into a local", map[string]string{
+			"a.tf": "locals {\n  a = local.z" + strings.Repeat(".x", 32000) + "\n}\n",
+			"b.tf": "locals {\n  b = [" + strings.Repeat("local.a.y,", 6400) + "]\n}\nresource \"aws_iam_role_policy\" \"p\" {\n  policy = f(local.b)\n}\n",
+		}, false},
+		{"numbers", map[string]string{"t.tf": "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = jsonencode([" + strings.Repeat("1,", 30000) + "])\n}\n"}, true},
+		{"many copies of JSON", map[string]string{
+			"j.tf": "locals {\n  l = [" + strings.Repeat("1,", 30000) + "]\n}\n",
+			"k.tf": "locals {\n  j = <<E\n[" + strings.Repeat("{\"a\":1},", 7000) + "1]\nE\n}\n",
+			"t.tf": "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = [for x in local.l : local.j]\n}\n",
+		}, false},
+		{"documents in a chain, each for a large object", chain, false},
+		{"loops over loops", map[string]string{"l.tf": "resource \"aws_iam_policy\" \"x\" {\n  policy = jsonencode({ Statement = " + strings.Repeat("[for a in ["+strings.Repeat("1,", 50)+"] : ", 20) + "{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }" + strings.Repeat("]", 20) + " })\n}\n"}, false},
+		{"a local that is itself", map[string]string{"l.tf": "locals {\n  s = local.s\n}\nresource \"aws_secretsmanager_secret\" \"x\" {\n  name = local.s.a.b\n}\n"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.files["db.tf"] = tfDB
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+
+			secrets, _, warnings := tfScan(t, tt.files)
+
+			runtime.ReadMemStats(&after)
+			if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 1000 {
+				t.Errorf("allocated %d MB", used)
+			}
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("took %v", took)
+			}
+			if !slices.Contains(secrets, "prod/db") {
+				t.Errorf("secrets = %q, want prod/db", secrets)
+			}
+			if tt.quiet && len(warnings) > 0 {
+				t.Errorf("warnings = %q, want none", warnings)
+			}
+		})
+	}
+}
+
+func TestTerraformLimitsNames(t *testing.T) {
+	long := strings.Repeat("n", maxTerraformName+1)
+	files := map[string]string{
+		"local.tf":     "locals {\n  " + long + " = 1\n}\nvariable \"" + long + "\" {\n  default = 1\n}\n",
+		"block.tf":     "resource \"aws_secretsmanager_secret\" \"" + long + "\" {}\n",
+		"reference.tf": tfDB + "resource \"aws_iam_role_policy\" \"p\" {\n  role = aws_iam_role." + long + ".id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }] })\n}\n",
+	}
+	secrets, links, warnings := tfScan(t, files)
+	if !slices.Equal(secrets, []string{"prod/db"}) || !slices.Equal(links, []string{"aws_iam_role_policy.p references prod/db"}) {
+		t.Errorf("secrets = %q, links = %q; want no name over the limit", secrets, links)
+	}
+	if want := []string{"block.tf: a name over 255 characters; ignored", "local.tf: a name over 255 characters; ignored"}; !slices.Equal(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
+	}
+}
+
+func TestTerraformKeepsEveryPlaceThatGivesAccess(t *testing.T) {
+	policy := func(name string) string {
+		return "resource \"aws_iam_role_policy\" \"" + name + "\" {\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.db.arn }] })\n}\n"
+	}
+	dir := t.TempDir()
+	for name, content := range map[string]string{"a.tf": tfDB + policy("a"), "b.tf": policy("b")} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, edges, err := newTerraformScanner(ScanOptions{Repo: "r"}).Scan(context.Background(), dir)
+	if err != nil || len(edges) != 1 {
+		t.Fatalf("edges = %v, err = %v; want one edge", edges, err)
+	}
+	var files []string
+	for _, l := range edges[0].Provenance.Locations {
+		files = append(files, l.File)
+	}
+	if !slices.Equal(files, []string{"a.tf", "b.tf"}) {
+		t.Errorf("files = %q, want both, as each can have other owners", files)
+	}
+}
+
+func TestScannersReadASingleFile(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"main.tf":  tfDB,
+		"app.yaml": "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  containers: [{name: c, envFrom: [{secretRef: {name: db}}]}]\n",
+	} {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for _, s := range Scanners(ScanOptions{Repo: "r"}) {
+			nodes, _, err := s.Scan(context.Background(), file)
+			if err != nil {
+				t.Fatalf("%s: %v", s.Name(), err)
+			}
+			for _, n := range nodes {
+				if n.Type == graph.NodeSecret {
+					found++
+				}
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s: %d secrets, want 1", name, found)
+		}
+	}
+}

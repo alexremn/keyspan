@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package scan
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+
+	"github.com/alexremn/keyspan/internal/graph"
+)
+
+// tfPrincipals are what an IAM policy can be attached to: aws_iam_<name>.
+var tfPrincipals = []string{"role", "user", "group"}
+
+// readers links the IAM roles, users and groups of the module to the secrets their
+// policies let them read, and reports whether all links were made. A policy that is
+// not attached to one here is the consumer itself, and so is a policy document that
+// is handed to a module or an output.
+func (m *tfModule) readers(out *tfOutput) bool {
+	return m.inlinePolicies(out) && m.managedPolicies(out) && m.handedDocuments(out)
+}
+
+// link links each consumer, or the policy itself when there is none, to the secrets
+// it can read. The lists of consumers are not joined: hostile files can name many.
+func (m *tfModule) link(out *tfOutput, b *tfBlock, policy string, consumers [][]string, secrets []graph.Node) bool {
+	if !slices.ContainsFunc(consumers, func(c []string) bool { return len(c) > 0 }) {
+		consumers = [][]string{{policy}}
+	}
+	for _, secret := range secrets {
+		for _, some := range consumers {
+			for _, consumer := range some {
+				if !out.link(m, consumer, secret, graph.EdgeReferences, policy, b.location()) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (m *tfModule) inlinePolicies(out *tfOutput) bool {
+	for _, principal := range tfPrincipals {
+		kind := "aws_iam_" + principal + "_policy"
+		if !m.each(kind, func(b *tfBlock) bool {
+			return m.link(out, b, kind+"."+b.name, [][]string{m.principals(b)}, m.policyGrants(b.attr("policy")))
+		}) {
+			return false
+		}
+	}
+	return m.each(tfRole, func(b *tfBlock) bool {
+		return m.nested(b.body, "inline_policy", func(inline *hclsyntax.Body) bool {
+			a := inline.Attributes["policy"]
+			return a == nil || m.link(out, b, tfRole+"."+b.name, nil, m.policyGrants(a.Expr))
+		})
+	})
+}
+
+func (m *tfModule) managedPolicies(out *tfOutput) bool {
+	attached := map[string][][]string{} // policy -> roles, users and groups
+	attach := func(to []string, policies hclsyntax.Expression) bool {
+		for _, p := range m.refs(policies, tfPolicy) {
+			attached[p] = append(attached[p], to)
+		}
+		return true
+	}
+	for _, kind := range []string{tfPolicy, "aws_iam_role_policy", "aws_iam_user_policy", "aws_iam_group_policy"} {
+		m.each(kind+"_attachment", func(b *tfBlock) bool { return attach(m.principals(b), b.attr("policy_arn")) })
+	}
+	m.each(tfRole, func(b *tfBlock) bool {
+		return attach([]string{tfRole + "." + b.name}, b.attr("managed_policy_arns"))
+	})
+	boundaries := m.boundaries()
+	return m.each(tfPolicy, func(b *tfBlock) bool {
+		address := tfPolicy + "." + b.name
+		if boundaries[address] && len(attached[address]) == 0 {
+			return true
+		}
+		return m.link(out, b, address, attached[address], m.policyGrants(b.attr("policy")))
+	})
+}
+
+// boundaries returns the policies that only limit what others allow.
+func (m *tfModule) boundaries() map[string]bool {
+	out := map[string]bool{}
+	for _, kind := range []string{tfRole, "aws_iam_user", "module"} {
+		for _, b := range m.blocks[kind] {
+			for name, a := range b.body.Attributes {
+				if !strings.Contains(name, "boundary") {
+					continue
+				}
+				m.eachValue("each.value", b.attr("for_each"), func() bool {
+					for _, p := range m.refs(a.Expr, tfPolicy) {
+						out[p] = true
+					}
+					return true
+				})
+			}
+		}
+	}
+	return out
+}
+
+func (m *tfModule) handedDocuments(out *tfOutput) bool {
+	handed := map[string]bool{}
+	for _, kind := range []string{"module", "output"} {
+		for _, b := range m.blocks[kind] {
+			for _, a := range b.body.Attributes {
+				for _, doc := range m.refs(a.Expr, tfDoc) {
+					handed[doc] = true
+				}
+			}
+		}
+	}
+	for _, b := range m.blocks[tfDoc] {
+		address := tfDoc + "." + b.name
+		if handed[address] && !m.link(out, b, address, nil, m.documentGrants(address)) {
+			return false
+		}
+	}
+	return true
+}
+
+// principals returns the roles, users and groups that b names.
+func (m *tfModule) principals(b *tfBlock) []string {
+	var out []string
+	for _, p := range tfPrincipals {
+		out = append(out, m.refs(b.attr(p), "aws_iam_"+p)...)
+		out = append(out, m.refs(b.attr(p+"s"), "aws_iam_"+p)...)
+	}
+	return out
+}
+
+// policyGrants returns the secrets, each once, that a policy, or a list of them,
+// lets its holder read.
+func (m *tfModule) policyGrants(policies hclsyntax.Expression) []graph.Node {
+	var all []graph.Node
+	for _, policy := range asList(m.data(policies)) {
+		object, _ := policy.(map[string]any)
+		for _, s := range asList(object["Statement"]) {
+			if statement, ok := s.(map[string]any); ok {
+				all = append(all, statementGrants(statement)...)
+			}
+		}
+	}
+	for _, doc := range m.refs(policies, tfDoc) {
+		if grants := m.documentGrants(doc); m.spend(tfStepCost * len(grants)) {
+			all = append(all, grants...)
+		}
+	}
+	return unique(all)
+}
+
+func unique(secrets []graph.Node) []graph.Node {
+	var out []graph.Node
+	seen := map[string]bool{}
+	for _, secret := range secrets {
+		if !seen[secret.ID] {
+			seen[secret.ID] = true
+			out = append(out, secret)
+		}
+	}
+	return out
+}
+
+// documentGrants returns the secrets that the aws_iam_policy_document at address
+// lets its holder read, also through the documents it is built from.
+func (m *tfModule) documentGrants(address string) []graph.Node {
+	if grants, ok := m.grants[address]; ok {
+		return grants
+	}
+	m.grants[address] = nil // what a document built from itself gets
+	b := m.documents[address]
+	if b == nil {
+		return nil
+	}
+	var out []graph.Node
+	m.eachValue("each.value", b.attr("for_each"), func() bool {
+		out = append(out, m.policyGrants(b.attr("source_policy_documents"))...)
+		out = append(out, m.policyGrants(b.attr("override_policy_documents"))...)
+		return m.nested(b.body, "statement", func(s *hclsyntax.Body) bool {
+			out = append(out, m.documentStatementGrants(s)...)
+			return true
+		})
+	})
+	m.grants[address] = unique(out)
+	return m.grants[address]
+}
+
+func (m *tfModule) documentStatementGrants(s *hclsyntax.Body) []graph.Node {
+	statement := map[string]any{"Effect": tfLeaf{text: "Allow"}} // the default
+	for _, name := range [][2]string{{"effect", "Effect"}, {"actions", "Action"}, {"resources", "Resource"},
+		{"not_actions", "NotAction"}, {"not_resources", "NotResource"}} {
+		if a := s.Attributes[name[0]]; a != nil {
+			statement[name[1]] = m.data(a.Expr)
+		}
+	}
+	principals := func(*hclsyntax.Body) bool {
+		statement["Principal"] = tfLeaf{}
+		return true
+	}
+	m.nested(s, "principals", principals)
+	m.nested(s, "not_principals", principals)
+	return statementGrants(statement)
+}
+
+// nested calls do for the contents of the blocks of a type in body, also for those
+// that a dynamic block makes, until it returns false.
+func (m *tfModule) nested(body *hclsyntax.Body, kind string, do func(*hclsyntax.Body) bool) bool {
+	if !m.spend(len(body.Blocks)) {
+		return false
+	}
+	for _, b := range body.Blocks {
+		if b.Type == kind && !do(b.Body) {
+			return false
+		}
+		if b.Type != "dynamic" || len(b.Labels) != 1 || b.Labels[0] != kind || b.Body.Attributes["for_each"] == nil {
+			continue
+		}
+		iterator := kind
+		if a := b.Body.Attributes["iterator"]; a != nil {
+			iterator = hcl.ExprAsKeyword(a.Expr)
+		}
+		if !m.eachValue(iterator+".value", b.Body.Attributes["for_each"].Expr, func() bool {
+			return m.nested(b.Body, "content", do)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// statementGrants returns the secrets that an IAM statement lets the holder of its
+// policy read. A Deny, NotAction or NotResource gives none, nor does a statement
+// with principals, which is part of a resource's policy. Conditions are ignored.
+func statementGrants(s map[string]any) []graph.Node {
+	if !slices.ContainsFunc(asList(s["Effect"]), func(v any) bool {
+		effect, _ := v.(tfLeaf)
+		return effect.text == "Allow"
+	}) {
+		return nil
+	}
+	for _, key := range []string{"NotAction", "NotResource", "Principal", "NotPrincipal"} {
+		if s[key] != nil {
+			return nil
+		}
+	}
+	if !slices.ContainsFunc(asList(s["Action"]), isReadAction) {
+		return nil
+	}
+	var out []graph.Node
+	for _, r := range asList(s["Resource"]) {
+		resource, _ := r.(tfLeaf)
+		out = append(out, resource.secrets...)
+	}
+	return out
+}
+
+// isReadAction reports whether an IAM action, which can hold * and ?, covers
+// reading the value of a secret.
+func isReadAction(action any) bool {
+	leaf, _ := action.(tfLeaf)
+	if strings.ContainsAny(leaf.text, `[\`) { // special to path.Match only
+		return false
+	}
+	ok, err := path.Match(strings.ToLower(leaf.text), "secretsmanager:getsecretvalue")
+	return ok && err == nil
+}

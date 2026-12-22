@@ -9,5 +9,6 @@ func Scanners(opts ScanOptions) []Scanner {
 	return []Scanner{
 		newGHAScanner(opts),
 		newK8sScanner(opts),
+		newTerraformScanner(opts),
 	}
 }
