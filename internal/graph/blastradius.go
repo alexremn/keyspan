@@ -210,7 +210,7 @@ func (g *Graph) BlastRadius(startID string, minConfidence float64) QueryResult {
 	}
 	sort.Slice(cluster, func(i, j int) bool { return RanksBefore(cluster[i], cluster[j]) })
 
-	consumers := g.collectConsumers(best)
+	consumers := g.collectConsumers(best, minConfidence)
 
 	return QueryResult{Start: start, Cluster: cluster, Consumers: consumers}
 }
@@ -329,9 +329,10 @@ func otherEnd(e Edge, id string) string {
 }
 
 // collectConsumers walks incoming structural edges of every cluster secret to reach
-// Consumer/Finding nodes, attaching the cluster bottleneck as path confidence and
-// the path from the start, then the structural edge, as the chain.
-func (g *Graph) collectConsumers(cluster map[string]*reach) []ConsumerHit {
+// Consumer/Finding nodes, attaching the path from the start, then the structural
+// edge, as the chain. The confidence is the lowest of the chain, which has to reach
+// minConfidence: a structural edge can be a guess too.
+func (g *Graph) collectConsumers(cluster map[string]*reach, minConfidence float64) []ConsumerHit {
 	hits := map[string]*ConsumerHit{}
 
 	for secretID, r := range cluster {
@@ -343,13 +344,17 @@ func (g *Graph) collectConsumers(cluster map[string]*reach) []ConsumerHit {
 			if !ok {
 				continue
 			}
-			if kept, seen := hits[cnode.ID]; seen && !beats(r.bottleneck, e, kept) {
+			conf := minF(r.bottleneck, e.Confidence)
+			if conf < minConfidence {
+				continue
+			}
+			if kept, seen := hits[cnode.ID]; seen && !beats(conf, e, kept) {
 				continue
 			}
 			hits[cnode.ID] = &ConsumerHit{
 				Node:       cnode,
-				Confidence: r.bottleneck,
-				Band:       BandOf(r.bottleneck),
+				Confidence: conf,
+				Band:       BandOf(conf),
 				Chain:      append(r.path(), e),
 				Owners:     g.ownersOf(cnode.ID),
 			}

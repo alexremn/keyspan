@@ -17,7 +17,8 @@ import (
 )
 
 // tfScan scans files and returns the secrets by name, each with its module and
-// whether it is unnamed, the edges as "consumer type secret", and the warnings.
+// whether it is unnamed, the edges as "consumer type secret" with a confidence that is
+// not 1, and the warnings.
 func tfScan(t *testing.T, files map[string]string) (secrets, links, warnings []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -50,7 +51,11 @@ func tfScan(t *testing.T, files map[string]string) (secrets, links, warnings []s
 				t.Errorf("edge location = %v, want a line of a scanned file", l)
 			}
 		}
-		links = append(links, names[e.Src]+" "+string(e.Type)+" "+names[e.Dst])
+		link := names[e.Src] + " " + string(e.Type) + " " + names[e.Dst]
+		if e.Confidence != 1 {
+			link += fmt.Sprintf(" %.2f", e.Confidence)
+		}
+		links = append(links, link)
 	}
 	slices.Sort(secrets)
 	slices.Sort(links)
@@ -285,9 +290,9 @@ func TestTerraformReaders(t *testing.T) {
 		{"denied beside another action", statement(`{ Effect = "Deny", Action = "secretsmanager:GetSecretValue", Resource = ` + arn + ` }, { Effect = "Allow", Action = "secretsmanager:TagResource", Resource = ` + arn + ` }`), nil},
 		{"all other actions", statement(`{ Effect = "Allow", NotAction = "iam:*", Resource = ` + arn + ` }`), nil},
 		{"all other resources", statement("{ " + allowRead + ", NotResource = " + arn + " }"), nil},
-		{"any resource", statement("{ " + allowRead + ` , Resource = "*" }`), nil},
+		{"any resource", statement("{ " + allowRead + ` , Resource = "*" }`), []string{appReads + " 0.55"}},
 		{"a secret that is not here", statement("{ " + allowRead + ", Resource = aws_secretsmanager_secret.other.arn }"), nil},
-		{"secret in a condition only", statement("{ " + allowRead + ", Resource = \"*\", Condition = { StringEquals = { a = " + arn + " } } }"), nil},
+		{"secret in a condition only", statement("{ " + allowRead + ", Resource = \"arn:aws:s3:::b\", Condition = { StringEquals = { a = " + arn + " } } }"), nil},
 		{"document that denies", document("  statement {\n    effect = \"Deny\"\n    actions = [\"secretsmanager:*\"]\n    resources = [" + arn + "]\n  }\n"), nil},
 		{"document with an unknown effect", document("  statement {\n    effect = var.e\n    actions = [\"secretsmanager:*\"]\n    resources = [" + arn + "]\n  }\n"), nil},
 		{"document with other actions", document("  statement {\n    not_actions = [\"iam:*\"]\n    resources = [" + arn + "]\n  }\n"), nil},
@@ -357,6 +362,107 @@ func TestTerraformReadersOfAPasswordThatRDSManages(t *testing.T) {
 				t.Errorf("warnings = %q", warnings)
 			}
 		})
+	}
+}
+
+func TestTerraformReadersOfEverySecret(t *testing.T) {
+	const allowRead = `Effect = "Allow", Action = "secretsmanager:GetSecretValue"`
+	role := func(policy string) string {
+		return "resource \"aws_iam_role_policy\" \"p\" {\n  role = aws_iam_role.app.id\n  policy = " + policy + "\n}\n"
+	}
+	statement := func(s string) string { return role("jsonencode({ Statement = [" + s + "] })") }
+	resource := func(r string) string { return statement("{ " + allowRead + ", Resource = " + r + " }") }
+	heredoc := func(r string) string {
+		return role("<<EOF\n{\"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"secretsmanager:*\", \"Resource\": \"" + r + "\"}]}\nEOF")
+	}
+	document := func(s string) string {
+		return role("data.aws_iam_policy_document.d.json") + "data \"aws_iam_policy_document\" \"d\" {\n  statement {\n" + s + "  }\n}\n"
+	}
+	const read = "    actions = [\"secretsmanager:GetSecretValue\"]\n"
+	const app = "iam/aws_iam_role.app references "
+	every := []string{app + "aws_db_instance.main.master_user_secret 0.55", app + "prod/db 0.55"}
+	tests := []struct {
+		name, content string
+		want          []string
+	}{
+		{"star", resource(`"*"`), every},
+		{"star in a list", resource(`["arn:aws:s3:::b", "*"]`), every},
+		{"star in a document", document(read + "    resources = [\"*\"]\n"), every},
+		{"star in a heredoc", heredoc("*"), every},
+		{"star of a local", resource("local.r") + "locals {\n  r = [\"*\"]\n}\n", every},
+		{"star of a default", resource("var.r") + "variable \"r\" {\n  default = \"*\"\n}\n", every},
+		{"all of the service", resource(`"arn:aws:secretsmanager:*"`), every},
+		{"all of a region", resource(`"arn:aws:secretsmanager:eu-west-1:*"`), every},
+		{"all of an account", resource(`"arn:aws:secretsmanager:eu-west-1:1:*"`), every},
+		{"all secrets", resource(`"arn:aws:secretsmanager:*:*:secret:*"`), every},
+		{"all secrets of a region that is not known", resource(`"arn:${var.p}:secretsmanager:${var.region}:${var.account}:secret:*"`), every},
+		{"all secrets in a heredoc", heredoc("arn:aws:secretsmanager:${var.region}:${var.account}:secret:*"), every},
+		{"any action of the service", statement(`{ Effect = "Allow", Action = "SecretsManager:*", Resource = "*" }`), every},
+		{"an action among others", statement(`{ Effect = "Allow", Action = ["*", "secretsmanager:Get*"], Resource = "*" }`), every},
+		{"policy that is not attached", "resource \"aws_iam_policy\" \"p\" {\n  policy = jsonencode({ Statement = [{ " + allowRead + ", Resource = \"*\" }] })\n}\n",
+			[]string{"iam/aws_iam_policy.p references aws_db_instance.main.master_user_secret 0.55", "iam/aws_iam_policy.p references prod/db 0.55"}},
+
+		{"administrator", statement(`{ Effect = "Allow", Action = "*", Resource = "*" }`), nil},
+		{"administrator with a colon", statement(`{ Effect = "Allow", Action = "*:*", Resource = "*" }`), nil},
+		{"another action", statement(`{ Effect = "Allow", Action = "secretsmanager:ListSecrets", Resource = "*" }`), nil},
+		{"denied", statement(`{ Effect = "Deny", Action = "secretsmanager:GetSecretValue", Resource = "*" }`), nil},
+		{"with a principal", statement("{ Principal = \"*\", " + allowRead + ", Resource = \"*\" }"), nil},
+		{"pattern in the name", resource(`"arn:aws:secretsmanager:*:*:secret:prod/*"`), nil},
+		{"secrets that RDS manages", resource(`"arn:aws:secretsmanager:*:*:secret:rds!*"`), nil},
+		{"another service", resource(`"arn:aws:s3:::*"`), nil},
+		{"any service", resource(`"arn:aws:ssm:*:*:*"`), nil},
+		{"part that is not known", resource(`"${var.x}*"`), nil},
+		{"policy that only limits a role", "resource \"aws_iam_role\" \"app\" {\n  permissions_boundary = aws_iam_policy.p.arn\n}\nresource \"aws_iam_policy\" \"p\" {\n  policy = jsonencode({ Statement = [{ " + allowRead + ", Resource = \"*\" }] })\n}\n", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, links, warnings := tfScan(t, map[string]string{"db/main.tf": tfDB, "rds/main.tf": tfDatabase, "iam/main.tf": tt.content})
+			if !slices.Equal(links, tt.want) {
+				t.Errorf("links = %q, want %q", links, tt.want)
+			}
+			if len(warnings) > 0 {
+				t.Errorf("warnings = %q", warnings)
+			}
+		})
+	}
+}
+
+func TestTerraformAnExactGrantBeatsOneOnEverySecret(t *testing.T) {
+	policy := func(name, resource string) string {
+		return "resource \"aws_iam_role_policy\" \"" + name + "\" {\n  role = aws_iam_role.app.id\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:*\", Resource = " + resource + " }] })\n}\n"
+	}
+	want := []string{"aws_iam_role.app references prod/db", "aws_iam_role.app references prod/other 0.55"}
+	for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} { // whichever is read first
+		_, links, _ := tfScan(t, map[string]string{
+			"s.tf":           tfDB + tfOther,
+			names[0] + ".tf": policy(names[0], "aws_secretsmanager_secret.db.arn"),
+			names[1] + ".tf": policy(names[1], `"*"`),
+		})
+		if !slices.Equal(links, want) {
+			t.Errorf("links = %q, want %q", links, want)
+		}
+	}
+}
+
+func TestTerraformLimitsTheReadersOfEverySecret(t *testing.T) {
+	// Arrange: over 50,000 pairs, and one exact grant in the folder that is read last.
+	files := map[string]string{"z/main.tf": tfOther + "resource \"aws_iam_policy\" \"exact\" {\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"*\", Resource = aws_secretsmanager_secret.other.arn }] })\n}\n"}
+	for i := range 300 {
+		files[fmt.Sprintf("a/f%d.tf", i%6)] += fmt.Sprintf("resource \"aws_secretsmanager_secret\" \"s%d\" {}\nresource \"aws_iam_policy\" \"p%d\" {\n  policy = jsonencode({ Statement = [{ Effect = \"Allow\", Action = \"secretsmanager:*\", Resource = \"*\" }] })\n}\n", i, i)
+	}
+
+	// Act
+	_, links, warnings := tfScan(t, files)
+
+	// Assert
+	if len(links) != maxTerraformLinks {
+		t.Errorf("links = %d, want %d", len(links), maxTerraformLinks)
+	}
+	if !slices.Contains(links, "z/aws_iam_policy.exact references prod/other") {
+		t.Error("the exact grant is gone")
+	}
+	if want := []string{".: over 50000 readers of secrets in this scan; the rest are ignored"}; !slices.Equal(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
 	}
 }
 

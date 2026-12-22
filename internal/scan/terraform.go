@@ -76,7 +76,7 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 	if err != nil {
 		return nil, nil, err
 	}
-	out := &tfOutput{repo: s.opts.Repo, seen: map[string]bool{}, edge: map[string]int{}}
+	out := &tfOutput{repo: s.opts.Repo, seen: map[string]bool{}, edge: map[string]int{}, every: map[string]tfEveryReader{}}
 	dirs := slices.Sorted(maps.Keys(folders))
 	known := map[string]bool{}
 	for _, dir := range dirs {
@@ -108,6 +108,7 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 		}
 	}
 
+	tooManyLinks := fmt.Sprintf("over %d readers of secrets in this scan; the rest are ignored", maxTerraformLinks)
 	// A folder is parsed again, as all of them do not fit in memory.
 	quiet := &terraformScanner{opts: ScanOptions{Repo: s.opts.Repo}}
 	for _, dir := range dirs {
@@ -124,9 +125,12 @@ func (s *terraformScanner) Scan(ctx context.Context, root string) ([]graph.Node,
 				s.opts.warn(dir, tooMuchWork)
 			}
 		} else if !linked {
-			s.opts.warn(dir, fmt.Sprintf("over %d readers of secrets in this scan; the rest are ignored", maxTerraformLinks))
-			break
+			s.opts.warn(dir, tooManyLinks)
+			return out.nodes, out.edges, nil
 		}
+	}
+	if !out.linkEvery() {
+		s.opts.warn(".", tooManyLinks)
 	}
 	return out.nodes, out.edges, nil
 }
@@ -289,11 +293,11 @@ type tfModule struct {
 	// secretOf has the secrets that a secret, a version of it or a database stands for,
 	// by address.
 	secretOf  map[string][]graph.Node
-	documents map[string]*tfBlock     // the policy documents, by address
-	lookups   map[string]*tfBlock     // the blocks that only name a secret, by address
-	grants    map[string][]graph.Node // see documentGrants
-	calls     map[string]string       // the folders of the modules it calls, by name
-	flows     *tfFlows                // nil in the first pass
+	documents map[string]*tfBlock // the policy documents, by address
+	lookups   map[string]*tfBlock // the blocks that only name a secret, by address
+	grants    map[string]tfGrants // see documentGrants
+	calls     map[string]string   // the folders of the modules it calls, by name
+	flows     *tfFlows            // nil in the first pass
 }
 
 func newTFModule(repo, dir string, work *int) *tfModule {
@@ -309,7 +313,7 @@ func newTFModule(repo, dir string, work *int) *tfModule {
 		secretOf:  map[string][]graph.Node{},
 		documents: map[string]*tfBlock{},
 		lookups:   map[string]*tfBlock{},
-		grants:    map[string][]graph.Node{},
+		grants:    map[string]tfGrants{},
 		calls:     map[string]string{},
 	}
 }
@@ -372,6 +376,15 @@ type tfOutput struct {
 	seen  map[string]bool // node IDs
 	edge  map[string]int  // the index of an edge, by ID
 	links int
+	every map[string]tfEveryReader // who may read every secret, by consumer and policy
+	cut   bool                     // there was no room for all of every
+}
+
+// tfEveryReader is a consumer that a policy lets read every secret.
+type tfEveryReader struct {
+	consumer graph.Node
+	policy   string
+	at       graph.Location
 }
 
 func (o *tfOutput) add(n graph.Node) {
@@ -387,28 +400,87 @@ func (o *tfOutput) link(m *tfModule, address string, secret graph.Node, et graph
 	if o.links == maxTerraformLinks || !m.spend(tfStepCost) {
 		return false
 	}
-	consumer := graph.Node{
-		ID:    graph.NodeID(graph.NodeConsumer, m.nodeKey(address)),
-		Type:  graph.NodeConsumer,
-		Name:  strings.TrimPrefix(m.dir+"/"+address, "/"),
-		Attrs: map[string]string{"surface": tfSurface, "repo": o.repo, "module": m.dir},
-	}
+	consumer := m.consumer(address)
 	o.add(consumer)
 	o.add(secret) // one that is known only by its name is new
 	if secret.Attrs["module"] != m.dir {
 		ev += ", through module calls"
 	}
-	e := structuralEdge(consumer.ID, secret.ID, et, ev, secret.Name, loc)
-	i, ok := o.edge[e.ID]
-	if !ok {
+	if o.addEdge(structuralEdge(consumer.ID, secret.ID, et, ev, secret.Name, loc)) {
 		o.links++
-		o.edge[e.ID] = len(o.edges)
-		o.edges = append(o.edges, e)
-	} else if at := &o.edges[i].Provenance.Locations; !slices.Contains(*at, loc) {
-		o.links++
-		*at = append(*at, loc) // each file can have other owners
 	}
 	return true
+}
+
+// addEdge adds an edge, or only its location when the edge is there: each file can
+// have other owners. It reports false when there was nothing to add, as also for a
+// guess of what is known.
+func (o *tfOutput) addEdge(e graph.Edge) bool {
+	i, ok := o.edge[e.ID]
+	if !ok {
+		o.edge[e.ID] = len(o.edges)
+		o.edges = append(o.edges, e)
+		return true
+	}
+	at, loc := &o.edges[i].Provenance.Locations, e.Provenance.Locations[0]
+	if o.edges[i].Confidence > e.Confidence || slices.Contains(*at, loc) {
+		return false
+	}
+	*at = append(*at, loc)
+	return true
+}
+
+// readsEvery notes that a policy lets the consumer called address read every secret.
+// The secrets are known after the last folder; see linkEvery.
+func (o *tfOutput) readsEvery(m *tfModule, address, policy string, loc graph.Location) bool {
+	if !m.spend(tfStepCost) {
+		return false
+	}
+	r := tfEveryReader{consumer: m.consumer(address), policy: policy, at: loc}
+	key := r.consumer.ID + policy
+	if _, ok := o.every[key]; !ok && len(o.every) == maxTerraformLinks {
+		o.cut = true
+		return true // the other folders can still have exact links
+	}
+	o.every[key] = r
+	return true
+}
+
+// linkEvery links who may read every secret to all secrets of the scan, and reports
+// whether there was room for all. Which account and region a role or a secret is in
+// is not known, so these links are as unsure as those by name, and come after the
+// others. Each pair counts as a link, also when there was one.
+func (o *tfOutput) linkEvery() bool {
+	var secrets []graph.Node
+	for _, n := range o.nodes {
+		if n.Type == graph.NodeSecret {
+			secrets = append(secrets, n)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(o.every)) {
+		r := o.every[key]
+		for _, secret := range secrets {
+			if o.links == maxTerraformLinks {
+				return false
+			}
+			o.links++
+			o.add(r.consumer)
+			e := structuralEdge(r.consumer.ID, secret.ID, graph.EdgeReferences, r.policy+", allows every secret", secret.Name, r.at)
+			e.Confidence = graph.ConfNameMatch
+			o.addEdge(e)
+		}
+	}
+	return !o.cut
+}
+
+// consumer is the node of a block of the module that uses secrets.
+func (m *tfModule) consumer(address string) graph.Node {
+	return graph.Node{
+		ID:    graph.NodeID(graph.NodeConsumer, m.nodeKey(address)),
+		Type:  graph.NodeConsumer,
+		Name:  strings.TrimPrefix(m.dir+"/"+address, "/"),
+		Attrs: map[string]string{"surface": tfSurface, "repo": m.repo, "module": m.dir},
+	}
 }
 
 // nodeKey is the canonical key of a block of the module.
