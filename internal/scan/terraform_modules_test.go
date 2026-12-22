@@ -267,6 +267,39 @@ func TestTerraformPermissionsBoundariesOfOtherModules(t *testing.T) {
 		{"limits a role and has its statements in another", text(`resource "aws_iam_role_policy" "x" {
   policy = jsonencode({ Statement = jsondecode(module.p.text).Statement })
 }`), []string{listed}},
+		{"limits a role and has its statements in a local", text(`locals {
+  base = merge({ Statement = [] }, jsondecode(module.p.text))
+}
+resource "aws_iam_role_policy" "x" {
+  policy = jsonencode({ Statement = local.base.Statement })
+}`), []string{listed}},
+		{"limits a role and has its statements in a loop", text(`resource "aws_iam_role_policy" "x" {
+  policy = jsonencode({ Statement = flatten([for t in [module.p.text] : jsondecode(t).Statement]) })
+}`), []string{listed}},
+		{"limits a role and has its statements in values", text(`resource "aws_iam_role_policy" "x" {
+  for_each = { a = module.p.text }
+  policy   = jsonencode({ Statement = jsondecode(each.value).Statement })
+}`), []string{listed}},
+		{"limits a role and returns its statements", map[string]string{"p/main.tf": module + "output \"statements\" {\n  value = jsondecode(aws_iam_policy.p.policy).Statement\n}\n",
+			"main.tf": call + limits + "resource \"aws_iam_role_policy\" \"x\" {\n  policy = jsonencode({ Statement = module.p.statements })\n}\n"}, []string{listed}},
+		{"limits a role and hands its statements on", map[string]string{"p/main.tf": module + "output \"text\" {\n  value = aws_iam_policy.p.policy\n}\n",
+			"main.tf":     call + limits + tfCall("app", "./app", "statements = jsondecode(module.p.text).Statement"),
+			"app/main.tf": "variable \"statements\" {}\nresource \"aws_iam_role_policy\" \"x\" {\n  policy = jsonencode({ Statement = var.statements })\n}\n"}, []string{listed}},
+		{"limits a role beside a text that is itself", used(`locals {
+  a = local.b
+  b = local.a
+}
+resource "aws_iam_role_policy" "x" {
+  for_each = local.a
+  policy   = local.a
+}
+resource "aws_iam_role" "x" {
+  for_each             = local.b
+  permissions_boundary = local.b
+  inline_policy {
+    policy = each.key
+  }
+}`), nil},
 		{"limits a role and is the text of another between lines", text(`resource "aws_iam_role_policy" "x" {
   policy = <<EOF
 ${module.p.text}

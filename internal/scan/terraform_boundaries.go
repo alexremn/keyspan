@@ -62,6 +62,7 @@ func (m *tfModule) usePolicies(uses *tfPolicyUses) {
 	}
 	defer func(work *int) { m.work = work }(m.work)
 	m.work = &uses.work
+	m.useDecoded(uses)
 	for _, kind := range slices.Sorted(maps.Keys(m.blocks)) {
 		for _, b := range m.blocks[kind] {
 			switch {
@@ -159,28 +160,67 @@ func (m *tfModule) useTexts(uses *tfPolicyUses, b *tfBlock, all func(func(*hclsy
 }
 
 // isWrittenOut reports whether text is JSON that is written here, so that a policy it
-// refers to is only named in it.
+// refers to is only named in it. See useDecoded for what it takes over from others.
 func (m *tfModule) isWrittenOut(text hclsyntax.Expression) bool {
-	text = m.resolve(text, 0)
-	if r := text.Range(); !m.spend(r.End.Byte - r.Start.Byte) {
-		return false
-	}
-	written, decodes := false, false
-	switch e := text.(type) {
+	switch e := m.resolve(text, 0).(type) {
 	case *hclsyntax.TemplateExpr:
-		written = slices.ContainsFunc(e.Parts, func(part hclsyntax.Expression) bool {
+		return m.spend(tfPartCost*len(e.Parts)) && slices.ContainsFunc(e.Parts, func(part hclsyntax.Expression) bool {
 			words, _ := literal(part)
 			return strings.Contains(words, "{")
 		})
 	case *hclsyntax.FunctionCallExpr:
-		written = e.Name == "jsonencode"
+		return e.Name == "jsonencode"
 	}
-	_ = hclsyntax.VisitAll(text, func(n hclsyntax.Node) hcl.Diagnostics {
+	return false
+}
+
+// useDecoded notes the policies in each value of the module that decodes one, as with
+// jsondecode, which can take the statements out of one, to be a part of another anywhere.
+func (m *tfModule) useDecoded(uses *tfPolicyUses) {
+	for _, name := range slices.Sorted(maps.Keys(m.values)) {
+		if m.decodes(m.values[name]) {
+			uses.grant(m, m.values[name])
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(m.blocks)) {
+		for _, b := range m.blocks[kind] {
+			m.useDecodedIn(uses, b.body, nil)
+		}
+	}
+}
+
+// useDecodedIn does so for a block, which can decode a value of the loops around it.
+func (m *tfModule) useDecodedIn(uses *tfPolicyUses, body *hclsyntax.Body, loops []hclsyntax.Expression) {
+	if !m.spend(tfStepCost * (1 + len(body.Attributes) + len(body.Blocks))) {
+		return
+	}
+	if a := body.Attributes["for_each"]; a != nil {
+		loops = append(slices.Clone(loops), a.Expr)
+	}
+	for _, name := range slices.Sorted(maps.Keys(body.Attributes)) {
+		if expr := body.Attributes[name].Expr; m.decodes(expr) {
+			for _, from := range append(slices.Clone(loops), expr) {
+				uses.grant(m, from)
+			}
+		}
+	}
+	for _, b := range body.Blocks {
+		m.useDecodedIn(uses, b.Body, loops)
+	}
+}
+
+// decodes reports whether expr calls a function such as jsondecode or yamldecode.
+func (m *tfModule) decodes(expr hclsyntax.Expression) bool {
+	if r := expr.Range(); !m.spend(r.End.Byte - r.Start.Byte) {
+		return false
+	}
+	found := false
+	_ = hclsyntax.VisitAll(expr, func(n hclsyntax.Node) hcl.Diagnostics {
 		call, ok := n.(*hclsyntax.FunctionCallExpr)
-		decodes = decodes || ok && call.Name == "jsondecode" // the text of another
+		found = found || ok && strings.HasSuffix(call.Name, "decode")
 		return nil
 	})
-	return written && !decodes
+	return found
 }
 
 // usesKey reports whether expr reads each.key, or that of a dynamic block.
