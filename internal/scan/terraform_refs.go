@@ -42,6 +42,21 @@ func (m *tfModule) spend(n int) bool {
 func (m *tfModule) refs(expr hclsyntax.Expression, kinds ...string) []string {
 	var out []string
 	found := map[string]bool{}
+	m.follow(expr, nil, func(_ hclsyntax.Expression, t hcl.Traversal) []hclsyntax.Expression {
+		for _, kind := range kinds {
+			if a := blockAddress(t, kind); a != "" && !found[a] {
+				found[a] = true
+				out = append(out, a)
+			}
+		}
+		return nil
+	})
+	return out
+}
+
+// follow calls read for expr and what the locals and loop variables in it stand for,
+// and ref for each other reference in those. It also follows what ref returns.
+func (m *tfModule) follow(expr hclsyntax.Expression, read func(hclsyntax.Expression), ref func(hclsyntax.Expression, hcl.Traversal) []hclsyntax.Expression) {
 	seen := map[hclsyntax.Expression]bool{}
 	for todo := []hclsyntax.Expression{expr}; len(todo) > 0; todo = todo[1:] {
 		e := todo[0]
@@ -50,7 +65,10 @@ func (m *tfModule) refs(expr hclsyntax.Expression, kinds ...string) []string {
 		}
 		seen[e] = true
 		if r := e.Range(); !m.spend(tfStepCost + r.End.Byte - r.Start.Byte) {
-			return out
+			return
+		}
+		if read != nil {
+			read(e)
 		}
 		variables, ok := m.variables[e]
 		if !ok {
@@ -58,22 +76,16 @@ func (m *tfModule) refs(expr hclsyntax.Expression, kinds ...string) []string {
 			m.variables[e] = variables
 		}
 		if !m.spend(tfStepCost * len(variables)) {
-			return out
+			return
 		}
 		for _, t := range variables {
 			if value, _ := m.value(t, 0); value != nil {
 				todo = append(todo, value)
 				continue
 			}
-			for _, kind := range kinds {
-				if a := blockAddress(t, kind); a != "" && !found[a] {
-					found[a] = true
-					out = append(out, a)
-				}
-			}
+			todo = append(todo, ref(e, t)...)
 		}
 	}
-	return out
 }
 
 // blockAddress returns the address of the block of a type that t refers to, or "".
@@ -93,7 +105,7 @@ func blockAddress(t hcl.Traversal, kind string) string {
 	if !strings.HasPrefix(address, kind+".") || len(address) > len(kind)+1+maxTerraformName {
 		return ""
 	}
-	if kind == tfSecret || kind == tfVersion {
+	if strings.TrimPrefix(kind, "data.") == tfSecret || strings.TrimPrefix(kind, "data.") == tfVersion {
 		for _, step := range t[n:] {
 			if attr, ok := step.(hcl.TraverseAttr); ok { // the others, such as kms_key_id, name something else
 				if !slices.Contains([]string{"arn", "id", "name", "secret_id"}, attr.Name) {
@@ -106,11 +118,11 @@ func blockAddress(t hcl.Traversal, kind string) string {
 	return address
 }
 
-// secretsIn returns the secrets that expr refers to.
+// secretsIn returns the secrets that expr refers to, also through other modules.
 func (m *tfModule) secretsIn(expr hclsyntax.Expression) []graph.Node {
-	var out []graph.Node
-	for _, address := range m.refs(expr, tfSecret, tfVersion) {
-		if secrets := m.secretOf[address]; m.spend(tfStepCost * len(secrets)) {
+	out, ports := m.origins(expr)
+	for _, p := range ports {
+		if secrets := m.handed(p); m.spend(tfStepCost * len(secrets)) {
 			out = append(out, secrets...)
 		}
 	}
@@ -132,6 +144,11 @@ func (m *tfModule) value(t hcl.Traversal, depth int) (expr hclsyntax.Expression,
 			expr = m.values[name]
 		}
 	}
+	return m.entry(expr, steps, depth)
+}
+
+// entry returns what steps select in expr, as value does.
+func (m *tfModule) entry(expr hclsyntax.Expression, steps hcl.Traversal, depth int) (_ hclsyntax.Expression, exact bool) {
 	for i, step := range steps {
 		switch e := unwrap(expr).(type) {
 		case nil:
@@ -166,18 +183,23 @@ func nth(t hcl.Traversal, i int) hcl.Traverser {
 	return nil
 }
 
+// stepName returns the name of the entry that step selects, or "" for a number.
+func stepName(step hcl.Traverser) string {
+	switch step := step.(type) {
+	case hcl.TraverseAttr:
+		return step.Name
+	case hcl.TraverseIndex:
+		if step.Key.Type() == cty.String {
+			return step.Key.AsString()
+		}
+	}
+	return ""
+}
+
 // item returns the value of an object that step selects, or nil. It reports false
 // when that value can be under a key that is not known.
 func (m *tfModule) item(e *hclsyntax.ObjectConsExpr, step hcl.Traverser, depth int) (hclsyntax.Expression, bool) {
-	name := ""
-	switch step := step.(type) {
-	case hcl.TraverseAttr:
-		name = step.Name
-	case hcl.TraverseIndex:
-		if step.Key.Type() == cty.String {
-			name = step.Key.AsString()
-		}
-	}
+	name := stepName(step)
 	known := name != ""
 	for _, item := range e.Items {
 		if !m.spend(tfStepCost) {
@@ -257,7 +279,7 @@ func (m *tfModule) eachValue(name string, collection hclsyntax.Expression, do fu
 	}
 	values := m.elements(collection, 0)
 	if len(values) == 0 { // such as the default of a variable that is set elsewhere
-		values = []hclsyntax.Expression{collection}
+		values = []hclsyntax.Expression{m.anyOf(collection)}
 	}
 	outer := m.loop[name]
 	defer func() { m.loop[name] = outer }()
@@ -270,7 +292,18 @@ func (m *tfModule) eachValue(name string, collection hclsyntax.Expression, do fu
 	return true
 }
 
-// elements returns the values of a collection, or the collection itself when they
+// anyOf returns what stands for each value of a collection that is not written out:
+// an entry that is not known of what it refers to, or all of it.
+func (m *tfModule) anyOf(collection hclsyntax.Expression) hclsyntax.Expression {
+	t, ok := m.resolve(collection, 0).(*hclsyntax.ScopeTraversalExpr)
+	if !ok {
+		return collection
+	}
+	unknown := hcl.TraverseIndex{Key: cty.DynamicVal}
+	return &hclsyntax.ScopeTraversalExpr{Traversal: append(slices.Clone(t.Traversal), unknown), SrcRange: t.SrcRange}
+}
+
+// elements returns the values of a collection, or one that stands for them when they
 // are not written out.
 func (m *tfModule) elements(collection hclsyntax.Expression, depth int) []hclsyntax.Expression {
 	if depth >= maxTerraformDepth || !m.spend(tfStepCost) {
@@ -297,7 +330,7 @@ func (m *tfModule) elements(collection hclsyntax.Expression, depth int) []hclsyn
 		}
 	}
 	if parts == nil {
-		return []hclsyntax.Expression{collection}
+		return []hclsyntax.Expression{m.anyOf(collection)}
 	}
 	var out []hclsyntax.Expression
 	for _, p := range parts {
