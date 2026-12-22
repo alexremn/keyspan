@@ -7,12 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-22
+
 ### Fixed
 
 - A policy that is only a permissions boundary was listed as a reader when another
   module sets the boundary. One that is a boundary in its own module and used in
   another way too, such as attached in another module, was left out. A policy is now
-  left out only when each use of it is known to be a boundary.
+  left out only when each use of it is known to be a boundary, so one that is also an
+  output of the scanned root, or that is scanned with a file that is skipped, is
+  listed now.
 - The password of a database read through `data "aws_db_instance"` or
   `data "aws_rds_cluster"` had no readers.
 - A database whose `manage_master_user_password` is false through a local, or is the
@@ -474,7 +478,8 @@ database does not need to be recreated.
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/alexremn/keyspan/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/alexremn/keyspan/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/alexremn/keyspan/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/alexremn/keyspan/compare/v1.6.0...v1.6.1
