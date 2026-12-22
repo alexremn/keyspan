@@ -24,9 +24,12 @@ const (
 	tfSecret  = "aws_secretsmanager_secret"
 	tfVersion = "aws_secretsmanager_secret_version"
 	tfRole    = "aws_iam_role"
+	tfUser    = "aws_iam_user"
 	tfPolicy  = "aws_iam_policy"
 	tfTask    = "aws_ecs_task_definition"
 	tfDoc     = "data.aws_iam_policy_document"
+
+	tfSecretPolicy = "aws_secretsmanager_secret_policy"
 )
 
 // tfDatabases are the resources whose password RDS can keep in a secret of its own,
