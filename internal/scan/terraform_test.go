@@ -713,6 +713,19 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 	}
 	modules["calls.tf"] = calls
 	modules["r.tf"] = document("f([" + called + attrs.String() + "])")
+	manyNames := strings.Join(strings.SplitAfter(attrs.String(), ",")[:3500], "")
+	oneModule := "locals {\n  x = [" + strings.Repeat("module.m0,", 3000) + manyNames + "]\n}\n"
+	list := " = [" + strings.Join(strings.SplitAfter(called, ",")[:200], "") + manyNames[:2500] + "]\n"
+	lists := map[string]string{"calls.tf": calls}
+	var all strings.Builder
+	for i := range 100 {
+		lists[fmt.Sprintf("l%d.tf", i)] = fmt.Sprintf("locals {\n  l%d%s}\n", i, list)
+		fmt.Fprintf(&all, "local.l%d,", i)
+	}
+	for i := range 200 {
+		lists[fmt.Sprintf("f%d/a.tf", i)] = "#"
+	}
+	lists["d.tf"] = document("f([" + all.String() + "])")
 	// everyKind reads loop four times: each attribute asks something else of its items.
 	everyKind := func(loop string) map[string]string {
 		return map[string]string{
@@ -762,6 +775,9 @@ func TestTerraformStaysWithinItsLimits(t *testing.T) {
 			"t.tf": "resource \"aws_ecs_task_definition\" \"t\" {\n  container_definitions = [for x in local.l : local.j]\n}\n",
 		}, false},
 		{"many modules beside many names", modules, false},
+		{"one module many times beside many names", map[string]string{"l.tf": oneModule, "calls.tf": calls, "f0/a.tf": "#", "d.tf": document("f(local.x)")}, true},
+		{"one module many times beside many names, read many times", map[string]string{"l.tf": oneModule, "calls.tf": calls, "f0/a.tf": "#", "d.tf": document(strings.Repeat("f(local.x),", 5000))}, false},
+		{"many lists of the same modules beside many names", lists, false},
 		{"a long path into a database", map[string]string{
 			"r.tf": tfDatabase,
 			"l.tf": "locals {\n  x = [aws_db_instance.main, q" + strings.Repeat("[(0)].a", 9000) + "]\n}\n",

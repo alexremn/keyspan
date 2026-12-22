@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `scan` took seconds for a small Terraform file with a list that names a module
+  without an output many times, such as `module.x[*]`, beside many other names. It
+  could also reach the limit on references there, and leave out readers with a warning.
+
 ## [1.7.0] - 2026-12-22
 
 After you upgrade, scan again. The database does not need to be recreated.
