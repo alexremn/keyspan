@@ -39,7 +39,7 @@ repositories.
   roles, users and groups that may read them and the ECS containers that get
   them, linked by name to ExternalSecret keys. No AWS access is needed.
 
-## v1.6 — Terraform across modules
+## v1.6 — Terraform across modules (shipped)
 
 - Secrets are followed through the calls and outputs of local modules, and through
   ARNs and `data` sources by name.

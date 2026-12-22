@@ -58,7 +58,7 @@ func TestExample73WorkflowUsesActionWithSafeDefaults(t *testing.T) {
 			switch step.Uses {
 			case "actions/checkout@v4":
 				sawCheckout = true
-			case "alexremn/keyspan/action@v1.5.0":
+			case "alexremn/keyspan/action@v1.6.0":
 				sawAction = true
 				withReveal = step.With["reveal-names"]
 			}
@@ -68,7 +68,7 @@ func TestExample73WorkflowUsesActionWithSafeDefaults(t *testing.T) {
 		t.Errorf("example workflow must check out the repo (actions/checkout@v4)")
 	}
 	if !sawAction {
-		t.Errorf("example workflow must reference alexremn/keyspan/action@v1.5.0")
+		t.Errorf("example workflow must reference alexremn/keyspan/action@v1.6.0")
 	}
 	// Assert: masked-by-default posture is preserved (no reveal-names override,
 	// or an explicit false).
