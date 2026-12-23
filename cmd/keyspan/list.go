@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 
@@ -59,9 +58,7 @@ func runList(cmd *cobra.Command, _ []string) error {
 	defer closeFn()
 
 	if flagFormat == "json" {
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(items)
+		return render.WriteJSON(w, items)
 	}
 	for _, it := range items {
 		fmt.Fprintf(w, "id:%s  %s%s  %d consumer(s)\n",

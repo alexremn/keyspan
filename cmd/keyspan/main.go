@@ -5,7 +5,11 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"log"
 	"os"
+
+	"github.com/alexremn/keyspan/internal/render"
 )
 
 // version is overridden at build time via -ldflags.
@@ -16,9 +20,24 @@ func main() {
 }
 
 func run() int {
-	if err := executeRoot(newRootCmd()); err != nil {
-		fmt.Fprintln(os.Stderr, "keyspan:", err)
+	stderr := messageWriter{os.Stderr}
+	log.SetOutput(stderr)
+	root := newRootCmd()
+	root.SetErr(stderr)
+	if err := executeRoot(root); err != nil {
+		fmt.Fprintln(stderr, "keyspan:", err)
 		return exitCodeFor(err)
 	}
 	return exitOK
+}
+
+// messageWriter breaks up runner commands in warnings, errors and log lines. It
+// needs each message whole in one Write, as fmt, log and cobra send it.
+type messageWriter struct{ w io.Writer }
+
+func (m messageWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(m.w, render.EscapeCommands(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }

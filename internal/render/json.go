@@ -3,7 +3,6 @@
 package render
 
 import (
-	"encoding/json"
 	"io"
 
 	"github.com/alexremn/keyspan/internal/graph"
@@ -77,10 +76,7 @@ func (jsonRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error
 		})
 	}
 
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(true)
-	enc.SetIndent("", "  ")
-	return enc.Encode(out)
+	return WriteJSON(w, out)
 }
 
 func toJSONNode(n graph.Node, includeLocations bool) jsonNode {
