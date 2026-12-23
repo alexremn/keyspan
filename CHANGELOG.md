@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.3] - 2026-12-23
+
 ### Security
 
 - `keyspan` breaks up runner commands in the file, secret and other names in its reports,
@@ -540,7 +542,8 @@ database does not need to be recreated.
   consumer when present. CODEOWNERS team/path ownership attribution is planned for
   v1.1.
 
-[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.8.2...HEAD
+[Unreleased]: https://github.com/alexremn/keyspan/compare/v1.8.3...HEAD
+[1.8.3]: https://github.com/alexremn/keyspan/compare/v1.8.2...v1.8.3
 [1.8.2]: https://github.com/alexremn/keyspan/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/alexremn/keyspan/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/alexremn/keyspan/compare/v1.7.3...v1.8.0
