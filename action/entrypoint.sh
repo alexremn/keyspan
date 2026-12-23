@@ -34,7 +34,7 @@ marker="<!-- keyspan -->"
 # shellcheck source=action/commands.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/commands.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "$work" 2> /dev/null; allow_commands' EXIT
+trap 'rm -rf "$work" 2> /dev/null || true; allow_commands' EXIT
 
 # --- public-repo guard ----------------------------------------------------
 # A blast-radius comment on a public PR can leak infra topology. Force masked
