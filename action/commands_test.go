@@ -275,3 +275,21 @@ func TestScanStepScansThePathThatItChecked(t *testing.T) {
 		t.Errorf("err = %v, want the scan to read k8s/manifests, which has a bad file; output:\n%s", err, output)
 	}
 }
+
+// The later steps open the DB by the path that the workflow gives.
+func TestScanStepWritesTheDBThatTheNextStepOpens(t *testing.T) {
+	workspace := t.TempDir()
+	writeFile(t, workspace, "k8s/pod.yaml", podWithSecret("s"))
+	if err := os.Symlink("real\n", filepath.Join(workspace, "keyspan.db")); err != nil {
+		t.Fatal(err)
+	}
+
+	output, _, err := runScanStepIn(t, workspace, "k8s", "")
+
+	if err != nil {
+		t.Fatalf("err = %v; output:\n%s", err, output)
+	}
+	if info, err := os.Stat(filepath.Join(workspace, "keyspan.db")); err != nil || info.Size() == 0 {
+		t.Errorf("keyspan.db leads to %v, err = %v; want the DB of the scan", info, err)
+	}
+}

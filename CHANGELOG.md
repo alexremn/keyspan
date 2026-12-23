@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Action fails if its `path` is in the workspace but a symbolic link there leads out
   of it. A pull request can replace a folder with such a link, and names from other
-  folders of the runner could then get into the log and the comment.
+  folders of the runner could then get into the log and the comment. A `path` that is
+  one file fails too; it never gave a comment.
 
 ## [1.8.1] - 2026-12-23
 
