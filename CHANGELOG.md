@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `keyspan` breaks up runner commands in the file, secret and other names that it prints,
+  on stdout and stderr. GitHub's runner runs `##[command]` anywhere in a line of the log,
+  and `::command::` at the start of one, where `blast-radius` prints the name of the
+  secret. This concerns workflows that run `keyspan` directly without turning commands
+  off, as the README said to: a pull request could add annotations to their log, for
+  example. In text `##[` is now `#\x23[`; in JSON it is `#\u0023[`, which is the same
+  value; in DOT it is `#&#35;[`, which Graphviz draws as before. A tool that decodes the
+  JSON, such as `jq -r`, still needs commands turned off.
+
 ## [1.8.2] - 2026-12-23
 
 ### Fixed

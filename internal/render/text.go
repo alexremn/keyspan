@@ -40,9 +40,13 @@ func scopeText(n graph.Node, esc func(string) string) string {
 }
 
 // DisplayText returns s as written when it holds only printable ASCII other
-// than space, else quoted, so a value from a scanned file cannot send control
-// characters to the terminal or blur the columns.
+// than space and no runner command, else quoted, so a value from a scanned file
+// cannot send control characters to the terminal, blur the columns or command
+// the runner.
 func DisplayText(s string) string {
+	if strings.Contains(s, commandPrefix) {
+		return EscapeCommands(strconv.Quote(s))
+	}
 	for _, r := range s {
 		if r <= ' ' || r > '~' {
 			return strconv.Quote(s)
@@ -53,7 +57,8 @@ func DisplayText(s string) string {
 
 // escapeText returns s as written when it holds only printable ASCII
 // (spaces included), else with control characters, DEL, non-ASCII and invalid
-// UTF-8 escaped, so scanned text cannot drive the terminal.
+// UTF-8 escaped, so scanned text cannot drive the terminal. Runner commands are
+// broken up in both.
 func escapeText(s string) string {
 	plain := true
 	for i := 0; i < len(s); i++ {
@@ -63,8 +68,19 @@ func escapeText(s string) string {
 		}
 	}
 	if plain {
-		return s
+		return EscapeCommands(s)
 	}
 	q := strconv.QuoteToASCII(s)
-	return q[1 : len(q)-1]
+	return EscapeCommands(q[1 : len(q)-1])
+}
+
+// lineStart is escapeText for a value that starts a line. The runner also takes
+// "::command::" there as a command, after any spaces.
+func lineStart(s string) string {
+	s = escapeText(s)
+	rest := strings.TrimLeft(s, " ")
+	if !strings.HasPrefix(rest, "::") {
+		return s
+	}
+	return s[:len(s)-len(rest)] + `\x3a` + rest[1:]
 }

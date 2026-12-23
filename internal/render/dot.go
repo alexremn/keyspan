@@ -101,18 +101,20 @@ func dotEdgeAttrs(e graph.Edge, opts Options) string {
 	return "label=\"" + label + "\""
 }
 
-// dotEscape escapes characters that would break a DOT double-quoted string.
+// dotEscape escapes characters that would break a DOT double-quoted string, and
+// breaks up runner commands with an HTML entity, which Graphviz draws as "#".
 func dotEscape(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	s = strings.ReplaceAll(s, "\n", `\n`)
 	s = strings.ReplaceAll(s, "\r", `\r`)
-	return strings.Map(func(r rune) rune {
+	s = strings.Map(func(r rune) rune {
 		if r < ' ' || r == 0x7f {
 			return -1
 		}
 		return r
 	}, s)
+	return strings.ReplaceAll(s, commandPrefix, "#&#35;[")
 }
 
 func firstLocation(e graph.Edge) string {

@@ -25,7 +25,7 @@ type humanRenderer struct{}
 // its confidence band, its repo when the consumers span several, and a one-line
 // provenance. Locations are omitted unless opts.IncludeLocations (redaction-safe default).
 func (h *humanRenderer) Render(w io.Writer, r graph.QueryResult, opts Options) error {
-	title := h.color(opts, ansiBold, escapeText(r.Start.Name))
+	title := h.color(opts, ansiBold, lineStart(r.Start.Name))
 	if environment := r.Start.Attrs["environment"]; environment != "" {
 		title += " (environment " + escapeText(environment) + ")"
 	}
