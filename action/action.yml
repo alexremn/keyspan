@@ -61,16 +61,19 @@ runs:
       run: |
         set -euo pipefail
         source "$GITHUB_ACTION_PATH/commands.sh"
-        # A pull request can replace a folder of the workspace with a link out of it.
-        # real is read up to a NUL, as "$(...)" cuts line breaks from the end of a name.
+        # A pull request can replace a folder of the workspace with a link out of it, and
+        # choose names that bash changes. So go to the folder, see where that is, and scan it.
         workspace="$(realpath -e -- "$GITHUB_WORKSPACE")"
         named="$(realpath -ms -- "$KEYSPAN_PATH")"
-        IFS= read -r -d '' real < <(realpath -mz -- "$KEYSPAN_PATH")
-        if [[ "$named/" == "$GITHUB_WORKSPACE"/* || "$named/" == "$workspace"/* ]] && [[ "$real/" != "$workspace"/* ]]; then
-          echo "keyspan: path is in the workspace, but a link leads out of the workspace; not scanned"
-          exit 1
-        fi
-        "$KEYSPAN_BIN" --db "$KEYSPAN_DB" scan --name "$KEYSPAN_NAME" "$real" 2>&1 | tee "$KEYSPAN_SCAN_LOG"
+        db="$(realpath -m -- "$KEYSPAN_DB")"
+        (
+          CDPATH="" cd -P -- "$KEYSPAN_PATH"
+          if [[ "$named/" == "$GITHUB_WORKSPACE"/* || "$named/" == "$workspace"/* ]] && [[ "$(realpath -e .)/" != "$workspace"/* ]]; then
+            echo "keyspan: path is in the workspace, but a link leads out of the workspace; not scanned"
+            exit 1
+          fi
+          "$KEYSPAN_BIN" --db "$db" scan --name "$KEYSPAN_NAME" .
+        ) 2>&1 | tee "$KEYSPAN_SCAN_LOG"
         if [ -n "$KEYSPAN_REPORT" ]; then
           "$KEYSPAN_BIN" --db "$KEYSPAN_DB" ingest gitleaks "$KEYSPAN_REPORT"
         fi

@@ -90,7 +90,8 @@ func runScanStepIn(t *testing.T, workspace, dir, report string) (output, log str
 		"GITHUB_WORKSPACE":   workspace,
 		"GITHUB_ACTION_PATH": actionPath,
 		"KEYSPAN_BIN":        keyspanBin,
-		"KEYSPAN_DB":         filepath.Join(tmp, "keyspan.db"),
+		"KEYSPAN_DB":         "keyspan.db", // in the workspace
+		"LC_ALL":             "C.UTF-8",    // where bash can drop bytes that are not text
 		"KEYSPAN_SCAN_LOG":   filepath.Join(tmp, "scan.log"),
 		"KEYSPAN_PATH":       dir,
 		"KEYSPAN_NAME":       "o/r",
@@ -191,24 +192,28 @@ func TestScanStepFailsWithTheScanAndLetsTheRunnerTakeCommandsAgain(t *testing.T)
 
 // A pull request can replace the folder that the workflow scans with a link.
 func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
-	tests := []struct {
-		name, path string
-		refused    bool
-	}{
-		{"link out", "out", true},
-		{"link out by its full path", "WORKSPACE/out", true},
-		{"link out with a slash", "out/", true},
-		{"link to the root of the machine", "root", true},
-		{"link to a folder whose name starts as the workspace", "beside", true},
-		{"folder through a link out", "out/k8s", true},
-		{"link inside", "in", false},
-		{"link to the workspace", "all", false},
-		{"link to a folder named as a link out and a line break", "trick", false},
-		{"folder", "k8s", false},
-		{"workspace", ".", false},
-		{"folder outside that the workflow names", "../other", false},
-		{"link to nothing named as the folder above and a line break", "up", false},
-		{"folder outside by its full path", "TOP/other", false},
+	const scanned, refused, missing = "scanned 1 root(s)", "leads out of the workspace", "No such file or directory"
+	tests := []struct{ name, path, want string }{
+		{"link out", "out", refused},
+		{"link out by its full path", "WORKSPACE/out", refused},
+		{"link out with a slash", "out/", refused},
+		{"link to the root of the machine", "root", refused},
+		{"link to a folder whose name starts as the workspace", "beside", refused},
+		{"folder through a link out", "out/k8s", refused},
+		{"link inside", "in", scanned},
+		{"link to the workspace", "all", scanned},
+		{"folder", "k8s", scanned},
+		{"workspace", ".", scanned},
+		{"folder outside that the workflow names", "../other", scanned},
+		{"folder outside by its full path", "TOP/other", scanned},
+		// Bash changes these names, and what is left is a link out or the folder above.
+		{"link to a folder named as a link out and a line break", "trick", scanned},
+		{"link to nothing, named as the folder above and a line break", "up", missing},
+		{"link to nothing, named as a link out and bytes that bash drops", "bytes", missing},
+	}
+	links := map[string]string{
+		"out": "../other", "root": "/", "beside": "../work-2", "in": "k8s", "all": ".",
+		"trick": "out\n", "up": "..\n", "bytes": "\x01x\xc3\x01", "\x01x\xc3": "../other",
 	}
 	for _, linked := range []bool{false, true} { // the workspace can be behind a link too
 		for _, tt := range tests {
@@ -216,11 +221,12 @@ func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
 				top := t.TempDir()
 				workspace := filepath.Join(top, "work")
 				writeFile(t, top, "work/k8s/pod.yaml", podWithSecret("s"))
+				writeFile(t, top, "work/out\n/x.txt", "")
 				writeFile(t, top, "other/k8s/private.yaml", ": : :")
 				writeFile(t, top, "work-2/private.yaml", ": : :")
-				writeFile(t, top, "work/out\n/x.txt", "")
-				for link, target := range map[string]string{"out": "../other", "root": "/", "beside": "../work-2", "trick": "out\n", "up": "..\n", "in": "k8s", "all": "."} {
-					if err := os.Symlink(target, filepath.Join(workspace, link)); err != nil {
+				for link, target := range links {
+					// macOS takes no name that is not text, and then has no such case.
+					if err := os.Symlink(target, filepath.Join(workspace, link)); err != nil && !errors.Is(err, syscall.EILSEQ) {
 						t.Fatal(err)
 					}
 				}
@@ -234,12 +240,14 @@ func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
 
 				output, _, err := runScanStepIn(t, workspace, path, "")
 
-				const why = "leads out of the workspace"
-				if tt.refused != strings.Contains(output, why) || (err != nil) != (tt.refused || tt.path == "up") {
-					t.Errorf("err = %v, want refused = %v; output:\n%s", err, tt.refused, output)
+				if !strings.Contains(output, tt.want) || (err == nil) != (tt.want == scanned) {
+					t.Errorf("err = %v, want %q; output:\n%s", err, tt.want, output)
 				}
 				if !strings.Contains(tt.path, "other") && strings.Contains(output, "private") {
 					t.Errorf("the output names a file from outside:\n%s", output)
+				}
+				if _, err := os.Stat(filepath.Join(workspace, "keyspan.db")); (err == nil) != (tt.want == scanned) {
+					t.Errorf("the DB in the workspace: %v, want one only after a scan", err)
 				}
 			})
 		}
