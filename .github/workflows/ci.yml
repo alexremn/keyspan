@@ -84,6 +84,17 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26"
+      # The runner takes "##[command]" anywhere in a line of the log, and fails the
+      # step for add-path. The Action must not let a file name do that. It runs
+      # first, so that a comment on the pull request is from the example repo.
+      - name: make a folder with a file named like a runner command
+        run: |
+          mkdir "$RUNNER_TEMP/hostile"
+          ln -s nowhere "$RUNNER_TEMP/hostile/##[add-path]x.yaml"
+      - uses: ./action
+        with:
+          path: ${{ runner.temp }}/hostile
+          db: ${{ runner.temp }}/hostile.db
       - uses: ./action
         with:
           path: examples/repo
