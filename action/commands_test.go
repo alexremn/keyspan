@@ -201,12 +201,13 @@ func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
 		{"link to the root of the machine", "root", true},
 		{"link to a folder whose name starts as the workspace", "beside", true},
 		{"folder through a link out", "out/k8s", true},
-		{"link to a folder named as a link out and a line break", "trick", true},
 		{"link inside", "in", false},
 		{"link to the workspace", "all", false},
+		{"link to a folder named as a link out and a line break", "trick", false},
 		{"folder", "k8s", false},
 		{"workspace", ".", false},
 		{"folder outside that the workflow names", "../other", false},
+		{"link to nothing named as the folder above and a line break", "up", false},
 		{"folder outside by its full path", "TOP/other", false},
 	}
 	for _, linked := range []bool{false, true} { // the workspace can be behind a link too
@@ -218,7 +219,7 @@ func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
 				writeFile(t, top, "other/k8s/private.yaml", ": : :")
 				writeFile(t, top, "work-2/private.yaml", ": : :")
 				writeFile(t, top, "work/out\n/x.txt", "")
-				for link, target := range map[string]string{"out": "../other", "root": "/", "beside": "../work-2", "trick": "out\n", "in": "k8s", "all": "."} {
+				for link, target := range map[string]string{"out": "../other", "root": "/", "beside": "../work-2", "trick": "out\n", "up": "..\n", "in": "k8s", "all": "."} {
 					if err := os.Symlink(target, filepath.Join(workspace, link)); err != nil {
 						t.Fatal(err)
 					}
@@ -234,10 +235,10 @@ func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
 				output, _, err := runScanStepIn(t, workspace, path, "")
 
 				const why = "leads out of the workspace"
-				if tt.refused != (err != nil) || tt.refused != strings.Contains(output, why) {
+				if tt.refused != strings.Contains(output, why) || (err != nil) != (tt.refused || tt.path == "up") {
 					t.Errorf("err = %v, want refused = %v; output:\n%s", err, tt.refused, output)
 				}
-				if tt.refused && strings.Contains(output, "private") {
+				if !strings.Contains(tt.path, "other") && strings.Contains(output, "private") {
 					t.Errorf("the output names a file from outside:\n%s", output)
 				}
 			})
