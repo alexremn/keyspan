@@ -113,7 +113,7 @@ func TestNoCommandPrintsARunnerCommand(t *testing.T) {
 	}{
 		{"skipped gitleaks record", []string{"ingest", "gitleaks", write(filepath.Join(dir, "a\n::error::x.json"), "[{}]")}, "\n\\x3a:error::x.json index=0"},
 		{"skipped trufflehog record", []string{"ingest", "trufflehog", write(filepath.Join(dir, "b\r \u00a0::error::x.json"), "x")}, "\r \u00a0\\x3a:error::x.json index=0"},
-		{"unknown flag", []string{"scan", "--x\n\t::error::y"}, "\n\t\\x3a:error::y"},
+		{"unknown flag", []string{"scan", "--x\n\t\v\u0085::error::y"}, "\n\t\v\u0085\\x3a:error::y"},
 		{"missing database", []string{"list", "--db", filepath.Join(dir, "none\n\n::error::y")}, "\n\n\\x3a:error::y"},
 	}
 	for _, tt := range lineBreaks {
