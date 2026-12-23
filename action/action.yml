@@ -60,6 +60,7 @@ runs:
         KEYSPAN_REPORT: ${{ inputs.report }}
       run: |
         set -euo pipefail
+        source "$GITHUB_ACTION_PATH/commands.sh"
         "$KEYSPAN_BIN" --db "$KEYSPAN_DB" scan --name "$KEYSPAN_NAME" "$KEYSPAN_PATH" 2>&1 | tee "$KEYSPAN_SCAN_LOG"
         if [ -n "$KEYSPAN_REPORT" ]; then
           "$KEYSPAN_BIN" --db "$KEYSPAN_DB" ingest gitleaks "$KEYSPAN_REPORT"

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The Action keeps the runner from taking a file or secret name as a runner command. The
+  runner runs `##[command]` anywhere in a line of the log, so a file called
+  `##[add-path]x.yaml` made the job fail, and other commands could add annotations or
+  hide text in the log. The Action now turns commands off while it prints such names.
+
 ## [1.8.0] - 2026-12-23
 
 ### Changed
