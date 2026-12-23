@@ -31,8 +31,10 @@ base="${KEYSPAN_BASE_SHA:-HEAD~1}"
 head="${KEYSPAN_HEAD_SHA:-HEAD}"
 marker="<!-- keyspan -->"
 
+# shellcheck source=action/commands.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/commands.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work"; allow_commands' EXIT
 
 # --- public-repo guard ----------------------------------------------------
 # A blast-radius comment on a public PR can leak infra topology. Force masked
@@ -213,5 +215,6 @@ if [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${KEYSPAN_
   exit 0
 fi
 if ! post_comment; then
+  allow_commands
   echo "::warning::keyspan could not post the PR comment; the error is above. Pull requests from forks get a read-only token. The report is in the job summary."
 fi
