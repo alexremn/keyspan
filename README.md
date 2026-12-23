@@ -165,10 +165,10 @@ A file over 64 KB and what a folder has over 1 MB are skipped with a warning.
 Terraform written as JSON (`.tf.json`), `.tofu` files, and the folders `.terraform`,
 `.git` and `node_modules` are not read.
 
-A symbolic link to Terraform or to Kubernetes manifests is not followed. It gives a
-warning when it has the name of a file that would be read, or may lead to a folder. Of
-over 5,000 links the rest are ignored, with a warning. A link that spells a folder in
-another case, which works on macOS, gives none.
+A symbolic link to Terraform or to Kubernetes manifests is not followed, unless it is
+the path you give to `scan`. It gives a warning when it has the name of a file that
+would be read, or may lead to a folder. Of over 5,000 links the rest are ignored, with a
+warning. A link that spells a folder in another case, which works on macOS, gives none.
 
 To see every secret and pick one exactly, use `list`; its `id:` refs work
 anywhere a ref does:

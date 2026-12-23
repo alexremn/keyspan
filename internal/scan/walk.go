@@ -15,8 +15,15 @@ import (
 // walkFiles calls read, in order, with the path of every regular file under root
 // whose relative path match accepts, and that path, which has slashes. It skips
 // .git and node_modules, and warns of what it cannot read and of links that may lead
-// to a folder, as it follows none.
+// to a folder, as it follows none but root, which the user chose. If root is a link to
+// a file, match can accept the name of either.
 func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(rel string) bool, read func(path, rel string)) error {
+	given := filepath.Base(root)
+	if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if root, err = filepath.EvalSymlinks(root); err != nil {
+			return err
+		}
+	}
 	isUnread := map[string]bool{} // the folders, and as true what the walk does not enter
 	var links []string
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -51,7 +58,9 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 		}
 		name := rel
 		if path == root { // the scan is of one file
-			name = d.Name()
+			if name = d.Name(); !match(name) {
+				name = given
+			}
 		}
 		if !match(name) {
 			// The scanner of a file with this name warns of it.
@@ -75,7 +84,7 @@ func walkFiles(ctx context.Context, root string, opts ScanOptions, match func(re
 			opts.warn(".", fmt.Sprintf("over %d symbolic links; the rest are ignored", maxLinks))
 			break
 		}
-		if rel == "." || mayLeadToFolder(root, rel, isUnread) {
+		if mayLeadToFolder(root, rel, isUnread) {
 			opts.warn(rel, "a link that may lead to a folder is not followed")
 		}
 	}

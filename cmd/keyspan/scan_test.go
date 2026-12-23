@@ -6,8 +6,10 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -258,16 +260,124 @@ func TestScanCommandWarnsOnceOfALinkThatMayLeadToAFolder(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(repo, "shared")); err != nil {
 		t.Fatal(err)
 	}
-	rootLink := filepath.Join(filepath.Dir(repo), "link")
-	if err := os.Symlink(filepath.Base(repo), rootLink); err != nil {
-		t.Fatal(err)
-	}
-	for root, file := range map[string]string{repo: "shared", rootLink: "."} {
-		_, _, stderr := runScanCmd(t, root)
 
-		if want := `keyspan: warning: "` + file + `": a link that may lead to a folder is not followed` + "\n"; stderr != want {
-			t.Errorf("stderr = %q, want %q", stderr, want)
-		}
+	_, _, stderr := runScanCmd(t, repo)
+
+	if want := `keyspan: warning: "shared": a link that may lead to a folder is not followed` + "\n"; stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}
+
+func TestScanCommandFollowsALinkGivenAsThePath(t *testing.T) {
+	const pod = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: app\n      envFrom:\n        - secretRef:\n            name: k8s-good\n"
+	const tf = "resource \"aws_secretsmanager_secret\" \"db\" {\n  name = \"tf-good\"\n}\n"
+	const wf = "on: push\njobs:\n  b:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets.GHA_GOOD }}\n"
+	tests := []struct {
+		name, link, target string
+		want               []string
+		warning            string
+	}{
+		{"folder", "link", "repo", []string{"GHA_GOOD", "k8s-good", "tf-good"}, "shared"},
+		{"link to a link", "link", "hop", []string{"GHA_GOOD", "k8s-good", "tf-good"}, "shared"},
+		{"folder that a walk leaves out", "link", "repo/node_modules", []string{"k8s-good"}, ""},
+		{"manifest", "x.yaml", "repo/k8s/pod.yaml", []string{"k8s-good"}, ""},
+		{"manifest by the name of the link", "x.yaml", "repo/k8s/blob", []string{"k8s-good"}, ""},
+		{"manifest by the name of the target", "link", "repo/k8s/pod.yaml", []string{"k8s-good"}, ""},
+		{"Terraform", "x.tf", "repo/infra/main.tf", []string{"tf-good"}, ""},
+		{"file that is not scanned", "link", "repo/notes.txt", nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			dir := t.TempDir()
+			for rel, content := range map[string]string{
+				".github/workflows/ci.yml": wf, "k8s/pod.yaml": pod, "k8s/blob": pod,
+				"infra/main.tf": tf, "node_modules/pod.yaml": pod, "notes.txt": "x",
+			} {
+				file := filepath.Join(dir, "repo", filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A link in the folder is still not followed.
+			for link, target := range map[string]string{"hop": "repo", "repo/shared": "../repo", tt.link: tt.target} {
+				if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Act
+			secrets, _, stderr := runScanCmd(t, filepath.Join(dir, tt.link))
+
+			// Assert
+			if got := slices.Sorted(maps.Keys(secrets)); !slices.Equal(got, tt.want) {
+				t.Errorf("secrets = %q, want %q", got, tt.want)
+			}
+			want := ""
+			if tt.warning != "" {
+				want = `keyspan: warning: "` + tt.warning + `": a link that may lead to a folder is not followed` + "\n"
+			}
+			if stderr != want {
+				t.Errorf("stderr = %q, want %q", stderr, want)
+			}
+		})
+	}
+}
+
+func TestScanCommandKeepsWhatItStoredWhenTheLinkGivenAsThePathLeadsNowhere(t *testing.T) {
+	for name, target := range map[string]string{"nothing": "gone", "itself": "link", "a runner command": "gone\n::error::x"} {
+		t.Run(name, func(t *testing.T) {
+			// Arrange
+			repo := writeScanFixtureRepo(t)
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(repo, link); err != nil {
+				t.Fatal(err)
+			}
+			dbPath := filepath.Join(t.TempDir(), "keyspan.db")
+			t.Cleanup(func() { flagDB = "./keyspan.db" })
+			scanLink := func() error {
+				root := newRootCmd()
+				root.SetOut(&bytes.Buffer{})
+				root.SetErr(&bytes.Buffer{})
+				root.SetArgs([]string{"--db", dbPath, "scan", link})
+				return executeRoot(root)
+			}
+			if err := scanLink(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+
+			// Act
+			err := scanLink()
+
+			// Assert
+			if err == nil || exitCodeFor(err) != 1 {
+				t.Errorf("err = %v, want a runtime error", err)
+			}
+			if err != nil && strings.Contains(err.Error(), "\n") {
+				t.Errorf("err = %q, want one line", err)
+			}
+			st, err := store.Open(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			g, err := st.LoadGraph()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(g.Nodes()) == 0 {
+				t.Error("the rows of the first scan are gone")
+			}
+		})
 	}
 }
 

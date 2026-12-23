@@ -4,7 +4,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 
@@ -195,6 +197,10 @@ func scanRoot(cmd *cobra.Command, root string, opts scan.ScanOptions) ([]graph.N
 	for _, scanner := range scan.Scanners(opts) {
 		ns, es, err := scanner.Scan(cmd.Context(), root)
 		if err != nil {
+			// Its path is not quoted, and is not root's if root is a link.
+			if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+				err = pathErr.Err
+			}
 			return nil, nil, warnings, fmt.Errorf("%s scan %q: %w", scanner.Name(), root, err)
 		}
 		nodes = append(nodes, ns...)
