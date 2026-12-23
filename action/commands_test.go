@@ -201,6 +201,7 @@ func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
 		{"link to the root of the machine", "root", true},
 		{"link to a folder whose name starts as the workspace", "beside", true},
 		{"folder through a link out", "out/k8s", true},
+		{"link to a folder named as a link out and a line break", "trick", true},
 		{"link inside", "in", false},
 		{"link to the workspace", "all", false},
 		{"folder", "k8s", false},
@@ -216,7 +217,8 @@ func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
 				writeFile(t, top, "work/k8s/pod.yaml", podWithSecret("s"))
 				writeFile(t, top, "other/k8s/private.yaml", ": : :")
 				writeFile(t, top, "work-2/private.yaml", ": : :")
-				for link, target := range map[string]string{"out": "../other", "root": "/", "beside": "../work-2", "in": "k8s", "all": "."} {
+				writeFile(t, top, "work/out\n/x.txt", "")
+				for link, target := range map[string]string{"out": "../other", "root": "/", "beside": "../work-2", "trick": "out\n", "in": "k8s", "all": "."} {
 					if err := os.Symlink(target, filepath.Join(workspace, link)); err != nil {
 						t.Fatal(err)
 					}
