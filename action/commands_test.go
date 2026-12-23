@@ -102,17 +102,22 @@ func runScanStepIn(t *testing.T, workspace, dir, report string) (output, log str
 	return string(out), string(raw), err
 }
 
-func TestScanStepKeepsTheRunnerFromTakingFileNamesAsCommands(t *testing.T) {
+func TestScanStepKeepsTheRunnerFromTakingWhatItPrintsAsCommands(t *testing.T) {
+	// The real CLI breaks up such names, so another one stands in for it.
 	const name = "##[add-path]x.yaml"
 	dir := t.TempDir()
-	if err := os.Symlink("nowhere", filepath.Join(dir, name)); err != nil {
+	writeFile(t, dir, "keyspan", "#!/bin/sh\necho '"+name+"'\necho '"+name+"' >&2\n")
+	if err := os.Chmod(filepath.Join(dir, "keyspan"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	realBin := keyspanBin
+	keyspanBin = filepath.Join(dir, "keyspan")
+	t.Cleanup(func() { keyspanBin = realBin })
 
 	output, log, err := runScanStep(t, dir, "")
 
-	if err != nil || !strings.Contains(output, name) || !strings.Contains(log, name) {
-		t.Fatalf("err = %v, want a warning about %q in the output and the log; output:\n%s", err, name, output)
+	if err != nil || strings.Count(output, name) != 2 || strings.Count(log, name) != 2 {
+		t.Fatalf("err = %v, want %q twice in the output and the log; output:\n%s", err, name, output)
 	}
 	if got := commandsRun(output); len(got) != 0 {
 		t.Errorf("the runner runs %q, want nothing; output:\n%s", got, output)

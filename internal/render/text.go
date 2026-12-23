@@ -73,14 +73,3 @@ func escapeText(s string) string {
 	q := strconv.QuoteToASCII(s)
 	return EscapeCommands(q[1 : len(q)-1])
 }
-
-// lineStart is escapeText for a value that starts a line. The runner also takes
-// "::command::" there as a command, after any spaces.
-func lineStart(s string) string {
-	s = escapeText(s)
-	rest := strings.TrimLeft(s, " ")
-	if !strings.HasPrefix(rest, "::") {
-		return s
-	}
-	return s[:len(s)-len(rest)] + `\x3a` + rest[1:]
-}

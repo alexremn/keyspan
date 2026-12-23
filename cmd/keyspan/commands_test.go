@@ -106,6 +106,31 @@ func TestNoCommandPrintsARunnerCommand(t *testing.T) {
 		})
 	}
 
+	lineBreaks := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"skipped gitleaks record", []string{"ingest", "gitleaks", write(filepath.Join(dir, "a\n::error::x.json"), "[{}]")}, "\n\\x3a:error::x.json index=0"},
+		{"skipped trufflehog record", []string{"ingest", "trufflehog", write(filepath.Join(dir, "b\r \u00a0::error::x.json"), "x")}, "\r \u00a0\\x3a:error::x.json index=0"},
+		{"unknown flag", []string{"scan", "--x\n\t::error::y"}, "\n\t\\x3a:error::y"},
+		{"missing database", []string{"list", "--db", filepath.Join(dir, "none\n\n::error::y")}, "\n\n\\x3a:error::y"},
+	}
+	for _, tt := range lineBreaks {
+		t.Run("line break in a name, "+tt.name, func(t *testing.T) {
+			flagFormat = "human"
+			_, _, stderr := runMain(t, append([]string{"--db", db}, tt.args...)...)
+			if !strings.Contains(stderr, tt.want) {
+				t.Errorf("no %q in %q", tt.want, stderr)
+			}
+			for _, line := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
+				if strings.HasPrefix(strings.TrimSpace(line), "::") {
+					t.Errorf("the runner takes this line as a command: %q", line)
+				}
+			}
+		})
+	}
+
 	t.Run("JSON value is unchanged", func(t *testing.T) {
 		_, stdout, _ := runMain(t, "--db", db, "list", "--format", "json")
 		var items []listItem

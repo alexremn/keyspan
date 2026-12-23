@@ -300,10 +300,11 @@ requests from forks get a read-only token, so the comment cannot be posted: the
 step logs a warning and the report is still in the job summary.
 
 GitHub's runner takes `##[command]` as a command anywhere in the log, also in a file or
-secret name. `keyspan` breaks up such names in everything it prints: `##[error]x` becomes
-`#\x23[error]x`, and in JSON `#\u0023[error]x`, which is the same value. A tool that decodes
-the JSON, such as `jq -r`, prints the name as it was. The action turns commands off while
-it prints names. In a workflow that prints decoded names itself, do the same:
+secret name. `keyspan` breaks up such names in its reports, warnings and errors:
+`##[error]x` becomes `#\x23[error]x`, and in JSON `#\u0023[error]x`, which is the same
+value. A tool that decodes the JSON, such as `jq -r`, prints the name as it was. The
+action turns commands off while it prints names. In a workflow that prints decoded names
+itself, do the same:
 
 ```bash
 exec 2>&1 # the runner reads stderr on its own, so a warning could miss the token

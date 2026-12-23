@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 )
 
@@ -17,6 +18,16 @@ const commandPrefix = "##["
 // string has for its second character.
 func EscapeCommands(s string) string {
 	return strings.ReplaceAll(s, commandPrefix, `#\x23[`)
+}
+
+// lineCommand is what starts a command at the start of a line, after any of the
+// characters that the runner trims.
+var lineCommand = regexp.MustCompile(`((?:^|[\r\n])[\s\v\x{85}\p{Z}]*)::`)
+
+// EscapeLines is EscapeCommands for whole lines of text, where "::command::" is
+// also a command.
+func EscapeLines(s string) string {
+	return lineCommand.ReplaceAllString(EscapeCommands(s), `$1\x3a:`)
 }
 
 // WriteJSON writes v as indented JSON. A runner command in it can only be in a
