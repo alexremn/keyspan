@@ -11,10 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `keyspan` breaks up runner commands in the file, secret and other names in its reports,
   warnings and errors. GitHub's runner runs `##[command]` anywhere in a line of the log,
-  and `::command::` at the start of one, where `blast-radius` prints the name of the
-  secret, or an error a file name with a line break. This concerns workflows that run
-  `keyspan` directly and do not turn commands off, which the README asked for: a pull
-  request could add annotations to their log, for example.
+  and `::command::` at the start of one. `blast-radius` prints the name of the secret
+  there, and an error or a warning prints a file name there if it has a line break. This
+  concerns workflows that run `keyspan` directly and do not turn commands off, which the
+  README asked for: a pull request could add annotations to their log, for example.
   - In text `##[` is now `#\x23[`, and `::` at the start of a line is `\x3a:`.
   - In JSON `##[` is `#\u0023[`, which is the same value. A tool that decodes it, such as
     `jq -r`, still needs commands turned off.
