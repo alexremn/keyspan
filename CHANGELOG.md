@@ -10,10 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `scan` follows a symbolic link that is the path to scan, to a folder or a file. Until
-  now it read no manifests or Terraform there, unless the path ended in a slash. The
-  Action does the same for its `path`. Links inside the folder are still not followed.
+  now it read no manifests or Terraform there, unless the path ended in a slash. Links
+  inside the folder are still not followed.
 - `scan` of a symbolic link that leads nowhere fails. It gave a warning, and deleted what
   an earlier scan of that path had stored.
+
+### Security
+
+- The Action fails if its `path` is in the workspace but a symbolic link there leads out
+  of it. A pull request can replace a folder with such a link, and names from other
+  folders of the runner could then get into the log and the comment.
 
 ## [1.8.1] - 2026-12-23
 

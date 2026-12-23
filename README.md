@@ -280,7 +280,7 @@ computed.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `path` | `.` | Directory to scan. Changed files outside it are ignored. |
+| `path` | `.` | Directory to scan. Changed files outside it are ignored. A path in the workspace is refused if a symbolic link leads out of the workspace. |
 | `db` | `${{ runner.temp }}/keyspan.db` | Graph DB path. |
 | `min-confidence` | `0.50` | Lowest correlation confidence to report. |
 | `report` | | A gitleaks JSON report to ingest first. |

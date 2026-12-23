@@ -6,6 +6,7 @@ package action_test
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -63,9 +64,14 @@ func TestEntrypointKeepsTheRunnerFromTakingNamesAsCommands(t *testing.T) {
 	}
 }
 
-// runScanStep runs the "Scan and ingest" step of action.yml on a folder, and
-// returns what it prints, the log that it keeps and its error.
+// runScanStep runs the "Scan and ingest" step of action.yml on a folder, in an empty
+// workspace, and returns what it prints, the log that it keeps and its error.
 func runScanStep(t *testing.T, dir, report string) (output, log string, err error) {
+	t.Helper()
+	return runScanStepIn(t, t.TempDir(), dir, report)
+}
+
+func runScanStepIn(t *testing.T, workspace, dir, report string) (output, log string, err error) {
 	t.Helper()
 	var script string
 	for _, s := range loadManifest(t).Runs.Steps {
@@ -79,7 +85,9 @@ func runScanStep(t *testing.T, dir, report string) (output, log string, err erro
 	}
 	tmp := t.TempDir()
 	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = workspace
 	cmd.Env = cleanEnv(map[string]string{
+		"GITHUB_WORKSPACE":   workspace,
 		"GITHUB_ACTION_PATH": actionPath,
 		"KEYSPAN_BIN":        keyspanBin,
 		"KEYSPAN_DB":         filepath.Join(tmp, "keyspan.db"),
@@ -178,5 +186,81 @@ func TestScanStepFailsWithTheScanAndLetsTheRunnerTakeCommandsAgain(t *testing.T)
 				t.Errorf("the runner runs %q, want only what comes after the step; output:\n%s", got, output)
 			}
 		})
+	}
+}
+
+// A pull request can replace the folder that the workflow scans with a link.
+func TestScanStepRefusesAPathThatALinkLeadsOutOfTheWorkspace(t *testing.T) {
+	tests := []struct {
+		name, path string
+		refused    bool
+	}{
+		{"link out", "out", true},
+		{"link out by its full path", "WORKSPACE/out", true},
+		{"link out with a slash", "out/", true},
+		{"link to the root of the machine", "root", true},
+		{"link to a folder whose name starts as the workspace", "beside", true},
+		{"folder through a link out", "out/k8s", true},
+		{"link inside", "in", false},
+		{"link to the workspace", "all", false},
+		{"folder", "k8s", false},
+		{"workspace", ".", false},
+		{"folder outside that the workflow names", "../other", false},
+		{"folder outside by its full path", "TOP/other", false},
+	}
+	for _, linked := range []bool{false, true} { // the workspace can be behind a link too
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s/linked=%v", tt.name, linked), func(t *testing.T) {
+				top := t.TempDir()
+				workspace := filepath.Join(top, "work")
+				writeFile(t, top, "work/k8s/pod.yaml", podWithSecret("s"))
+				writeFile(t, top, "other/k8s/private.yaml", ": : :")
+				writeFile(t, top, "work-2/private.yaml", ": : :")
+				for link, target := range map[string]string{"out": "../other", "root": "/", "beside": "../work-2", "in": "k8s", "all": "."} {
+					if err := os.Symlink(target, filepath.Join(workspace, link)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if linked {
+					if err := os.Symlink("work", filepath.Join(top, "linked")); err != nil {
+						t.Fatal(err)
+					}
+					workspace = filepath.Join(top, "linked")
+				}
+				path := strings.NewReplacer("WORKSPACE", workspace, "TOP", top).Replace(tt.path)
+
+				output, _, err := runScanStepIn(t, workspace, path, "")
+
+				const why = "leads out of the workspace"
+				if tt.refused != (err != nil) || tt.refused != strings.Contains(output, why) {
+					t.Errorf("err = %v, want refused = %v; output:\n%s", err, tt.refused, output)
+				}
+				if tt.refused && strings.Contains(output, "private") {
+					t.Errorf("the output names a file from outside:\n%s", output)
+				}
+			})
+		}
+	}
+}
+
+// The scan opens files by the text of the path, where a step back undoes the step
+// before it, and not the link that it went through.
+func TestScanStepScansThePathThatItChecked(t *testing.T) {
+	top := t.TempDir()
+	workspace := filepath.Join(top, "work")
+	writeFile(t, top, "work/k8s/manifests/pod.yaml", podWithSecret("inside"))
+	writeFile(t, top, "work/k8s/sub/x.txt", "")
+	writeFile(t, top, "work/k8s/manifests/bad.yaml", ": : :")
+	writeFile(t, top, "other/bad.yaml", podWithSecret("outside"))
+	for link, target := range map[string]string{"deploy": "k8s/sub", "manifests": "../other"} {
+		if err := os.Symlink(target, filepath.Join(workspace, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	output, _, err := runScanStepIn(t, workspace, "deploy/../manifests", "")
+
+	if err != nil || !strings.Contains(output, `"bad.yaml": not valid YAML`) {
+		t.Errorf("err = %v, want the scan to read k8s/manifests, which has a bad file; output:\n%s", err, output)
 	}
 }
