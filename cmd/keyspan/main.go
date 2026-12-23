@@ -36,7 +36,7 @@ func run() int {
 type messageWriter struct{ w io.Writer }
 
 func (m messageWriter) Write(p []byte) (int, error) {
-	if _, err := io.WriteString(m.w, render.EscapeCommands(string(p))); err != nil {
+	if _, err := io.WriteString(m.w, render.EscapeLines(string(p))); err != nil {
 		return 0, err
 	}
 	return len(p), nil

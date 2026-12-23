@@ -81,6 +81,14 @@ func TestHumanTitleDoesNotStartARunnerCommand(t *testing.T) {
 	}
 }
 
+func TestHumanBreaksUpARunnerCommandInANameWithOtherCharacters(t *testing.T) {
+	res := humanFixtureResult()
+	res.Consumers[0].Node.Name = "##[error]é"
+	if out, want := renderAs(t, "human", res), `├─ #\x23[error]\u00e9  [`; !strings.Contains(out, want) {
+		t.Errorf("no %q in:\n%s", want, out)
+	}
+}
+
 func TestJSONKeepsTheValueOfANameThatHoldsARunnerCommand(t *testing.T) {
 	for _, name := range []string{"##[error]x", "###[error]x", `\##[error]x`, "##[##[", `#\u0023[`} {
 		out := renderAs(t, "json", graph.QueryResult{Start: graph.Node{Name: name}})
