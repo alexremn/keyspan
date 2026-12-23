@@ -301,8 +301,15 @@ step logs a warning and the report is still in the job summary.
 
 GitHub's runner takes `##[command]` as a command anywhere in the log, also in a file or
 secret name that keyspan prints. The action turns commands off while it prints them. In
-a workflow that runs `keyspan` itself, do the same: print `::stop-commands::` and a
-random token before it, and the token between `::` and `::` after it.
+a workflow that runs `keyspan` itself, do the same:
+
+```bash
+exec 2>&1 # the runner reads stderr on its own, so a warning could miss the token
+token="$(openssl rand -hex 16)"
+echo "::stop-commands::$token"
+keyspan scan .
+echo "::$token::"
+```
 
 ## Documentation
 
