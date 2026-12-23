@@ -299,6 +299,11 @@ public repository names and locations stay hidden whatever the inputs say. Pull
 requests from forks get a read-only token, so the comment cannot be posted: the
 step logs a warning and the report is still in the job summary.
 
+GitHub's runner takes `##[command]` as a command anywhere in the log, also in a file or
+secret name that keyspan prints. The action turns commands off while it prints them. In
+a workflow that runs `keyspan` itself, do the same: print `::stop-commands::` and a
+random token before it, and the token between `::` and `::` after it.
+
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — pipeline, domain model, storage.
