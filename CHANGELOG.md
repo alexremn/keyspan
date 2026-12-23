@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `scan` follows a symbolic link that is the path to scan, to a folder or a file. Until
+  now it read no manifests or Terraform there, unless the path ended in a slash. The
+  Action does the same for its `path`. Links inside the folder are still not followed.
+- `scan` of a symbolic link that leads nowhere fails. It gave a warning, and deleted what
+  an earlier scan of that path had stored.
+
 ## [1.8.1] - 2026-12-23
 
 ### Security
