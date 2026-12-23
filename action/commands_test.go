@@ -4,13 +4,16 @@
 package action_test
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -22,7 +25,7 @@ var runnerCommand = regexp.MustCompile(`^\s*::([\w-]+).*?::(.*)|##\[([\w-]+)[^]]
 func commandsRun(output string) []string {
 	var ran []string
 	token := ""
-	for _, line := range strings.Split(output, "\n") {
+	for _, line := range strings.FieldsFunc(output, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		m := runnerCommand.FindStringSubmatch(line)
 		if m == nil {
 			continue
@@ -104,6 +107,60 @@ func TestScanStepKeepsTheRunnerFromTakingFileNamesAsCommands(t *testing.T) {
 	}
 	if got := commandsRun(output); len(got) != 0 {
 		t.Errorf("the runner runs %q, want nothing; output:\n%s", got, output)
+	}
+}
+
+func TestCommandsAreOffInOneStreamUntilARandomToken(t *testing.T) {
+	seen := map[string]bool{}
+	for range 2 {
+		cmd := exec.Command("bash", "-c", `set -euo pipefail; source ./commands.sh; echo '##[error]out'; printf '##[error]no newline' >&2`)
+
+		out, err := cmd.Output() // stdout alone
+
+		if got := commandsRun(string(out) + "::notice::next"); err != nil || strings.Count(string(out), "##[error]") != 2 || !slices.Equal(got, []string{"notice"}) {
+			t.Errorf("err = %v, the runner runs %q; want both lines on stdout, and only what comes after; stdout:\n%s", err, got, out)
+		}
+		first, _, _ := strings.Cut(string(out), "\n")
+		if token := strings.TrimPrefix(first, "::stop-commands::"); len(token) != 32 || seen[token] {
+			t.Errorf("first line = %q, want a new token of 32 digits", first)
+		}
+		seen[strings.TrimPrefix(first, "::stop-commands::")] = true
+	}
+}
+
+// The runner cancels a step by a signal to its shell alone, so the scan goes on.
+func TestCommandsStayOffWhileACancelledStepStillPrints(t *testing.T) {
+	cmd := exec.Command("bash", "-c", `set -euo pipefail; source ./commands.sh; { echo started; sleep 0.5; echo '##[error]late'; } | cat`)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(stdout)
+	var out strings.Builder
+	for !strings.Contains(out.String(), "started") {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString(line)
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(&out, r); err != nil {
+		t.Fatal(err)
+	}
+
+	var exitErr *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &exitErr) || exitErr.ExitCode() != 143 {
+		t.Errorf("err = %v, want exit code 143", err)
+	}
+	if got := commandsRun(out.String()); len(got) != 0 || !strings.Contains(out.String(), "late") {
+		t.Errorf("the runner runs %q, want nothing, and the late line in the output:\n%s", got, out.String())
 	}
 }
 

@@ -13,8 +13,9 @@ echo "::stop-commands::$commands_token"
 # allow_commands ends that. Print nothing from the pull request after it.
 allow_commands() {
   if [ -n "$commands_token" ]; then
-    echo "::$commands_token::"
+    printf '\n::%s::\n' "$commands_token" # the last line may have no end
   fi
   commands_token=""
 }
 trap allow_commands EXIT
+trap 'exit 143' TERM HUP INT # waits for what still prints, as EXIT alone does not
